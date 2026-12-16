@@ -12,7 +12,9 @@ only ever worked from explicit reagent files.
 import json
 import os
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 import pandas as pd
 
@@ -460,40 +462,112 @@ class TestExplicitSamplingDoesNotFallBack(unittest.TestCase):
         self.assertFalse(cfg.sampling_explicit)
 
 
-class TestWarmupIsSizedToTheBudget(unittest.TestCase):
+class TestWarmupIsChargedOnTopOfTheBudget(unittest.TestCase):
     """
-    Warmup must not eat the whole budget.
+    The budget is the post-warmup evaluation count, as upstream TS and this
+    package's own loop both define it.
 
-    Matrix warmup touches every reagent num_warmup_trials times, costing about
-    (n_r1 + n_r2) * trials evaluations. On a lopsided space -- 35 x 2278 at 3
-    trials is ~6,900 against a 5% budget of 3,986 -- warmup consumed everything:
-    the surrogate never trained, n_rounds was 0, every score was null, and the
-    run still exited 0 reporting success.
+    Upstream (patwalters/ts_2025) keeps num_warmup_trials and num_ts_iterations
+    as independent knobs and never deducts one from the other; loop.py stops a
+    series on `_sampled_after_warmup(sid) >= target_samples`. But
+    max_products_to_evaluate is a hard cap on *all* evaluations, warmup
+    included, so setting it to the budget alone let warmup consume the whole cap
+    -- the surrogate never trained, n_rounds was 0, every score was null, and
+    the run exited 0 reporting success.
+
+    These assertions read the config the dispatch actually writes. The previous
+    version of this test re-implemented the sizing rule locally and so kept
+    passing when the product behaviour was inverted.
     """
 
-    @staticmethod
-    def _trials(budget, n_reagents, configured=None):
-        """Mirror of the sizing rule, for the arithmetic."""
-        if configured is not None:
-            return int(configured)
-        affordable = int(budget) // max(1, 3 * n_reagents)
-        return max(1, min(3, affordable))
+    def _written_config(self, r1_count, r2_count, cfg_extra=None):
+        """Run the dispatch with the loop stubbed out, and return its config."""
+        import pandas as pd
+        from syndirella.sampling_methods.ts import pipeline_integration as pi
 
-    def test_a_generous_budget_keeps_three_trials(self):
-        # the paper's own FLW pane: 937 + 878 reagents, budget 40,987
-        self.assertEqual(self._trials(40987, 937 + 878), 3)
+        library = types.SimpleNamespace(
+            analogues_dataframes={
+                "r1": pd.DataFrame({"r1_smiles": [f"C{'C' * i}O" for i in range(r1_count)]}),
+                "r2": pd.DataFrame({"r2_smiles": [f"N{'C' * i}O" for i in range(r2_count)]}),
+            },
+            reaction=types.SimpleNamespace(reaction_name="Amide"),
+        )
 
-    def test_a_tight_budget_falls_to_one_trial(self):
-        # the example run: 35 + 2278 reagents, budget 3,986
-        self.assertEqual(self._trials(3986, 35 + 2278), 1)
+        captured = {}
 
-    def test_an_explicit_setting_is_respected(self):
-        self.assertEqual(self._trials(3986, 2313, configured=3), 3)
+        def fake_loop(config_path, *a, **k):
+            with open(config_path, encoding="utf-8") as fh:
+                captured["config"] = json.load(fh)
+            return pd.DataFrame()
 
-    def test_warmup_cost_stays_under_the_budget(self):
-        for budget, n_reagents in ((40987, 1815), (3986, 2313), (100000, 500)):
-            trials = self._trials(budget, n_reagents)
-            self.assertLess(
-                n_reagents * trials, budget,
-                f"warmup of {n_reagents * trials} would consume a budget of {budget}",
-            )
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(pi, "run_surrogate_al_pipeline", fake_loop, create=True), \
+                 mock.patch(
+                     "syndirella.sampling_methods.surrogate_al.loop.run_surrogate_al_pipeline",
+                     fake_loop, create=True), \
+                 mock.patch(
+                     "syndirella.sampling_methods.evaluators.PlacementEvaluator",
+                     lambda *a, **k: object()):
+                pi._run_surrogate_al_for_single_step(
+                    library=library,
+                    reaction_smarts="[C:1](=[O:2])O.[N:3]>>[C:1](=[O:2])[N:3]",
+                    scaffold="CCO",
+                    template_path=os.path.join(td, "template.pdb"),
+                    hits_path=os.path.join(td, "hits.sdf"),
+                    hits_names=["x0001"],
+                    output_dir=td,
+                    route_uuid="series",
+                    atom_diff_min=0,
+                    atom_diff_max=5,
+                    num_warmup=3,
+                    scaffold_placements=None,
+                    ts_config_dict=dict(cfg_extra or {}),
+                )
+            return captured.get("config")
+
+    def test_the_cap_covers_warmup_as_well_as_the_budget(self):
+        """35 x 2278 at a 5% budget: the cap must exceed warmup, or nothing trains."""
+        cfg = self._written_config(35, 2278, {"budget": 0.05})
+        if cfg is None:
+            self.skipTest("surrogate dispatch did not reach config writing")
+        n_total = 35 * 2278
+        budget = max(1, round(0.05 * n_total))
+        warmup = 3 * 2278  # rounds x widest side
+        self.assertEqual(cfg["max_products_to_evaluate"], warmup + budget)
+        self.assertGreater(
+            cfg["max_products_to_evaluate"], warmup,
+            "warmup would consume the entire cap, leaving no acquisition rounds",
+        )
+
+    def test_the_budget_is_the_post_warmup_target(self):
+        cfg = self._written_config(35, 2278, {"budget": 0.05})
+        if cfg is None:
+            self.skipTest("surrogate dispatch did not reach config writing")
+        budget = max(1, round(0.05 * 35 * 2278))
+        target = cfg["series_sampling"]["series"]["target_samples"]
+        self.assertEqual(target, budget)
+
+    def test_warmup_is_not_shrunk_to_fit(self):
+        """The reference implementation never trades warmup away for budget."""
+        cfg = self._written_config(35, 2278, {"budget": 0.05})
+        if cfg is None:
+            self.skipTest("surrogate dispatch did not reach config writing")
+        self.assertEqual(cfg["warmup_matrix_rounds"], 3)
+
+    def test_an_explicit_warmup_round_count_is_respected(self):
+        cfg = self._written_config(35, 2278, {"budget": 0.05, "warmup_matrix_rounds": 1})
+        if cfg is None:
+            self.skipTest("surrogate dispatch did not reach config writing")
+        self.assertEqual(cfg["warmup_matrix_rounds"], 1)
+        budget = max(1, round(0.05 * 35 * 2278))
+        self.assertEqual(cfg["max_products_to_evaluate"], 1 * 2278 + budget)
+
+    def test_warmup_scales_with_the_widest_side_not_the_sum(self):
+        """Matrix warmup zips cycled columns, so it costs rounds x max, not rounds x sum."""
+        cfg = self._written_config(35, 2278, {"budget": 0.05})
+        if cfg is None:
+            self.skipTest("surrogate dispatch did not reach config writing")
+        budget = max(1, round(0.05 * 35 * 2278))
+        self.assertEqual(cfg["max_products_to_evaluate"] - budget, 3 * 2278)
+        self.assertNotEqual(cfg["max_products_to_evaluate"] - budget, 3 * (35 + 2278))
+

@@ -206,32 +206,36 @@ def _run_surrogate_al_for_single_step(
     # the difference between the paper's 19.5 hours and 8.9 days.
     n_batches = int(cfg.get("n_batches", 10))
 
-    # Matrix warmup touches every reagent `num_warmup_trials` times, so it costs
-    # about (n_r1 + n_r2) * trials evaluations. On a lopsided reactant space that
-    # can exceed the whole budget -- 35 x 2278 reagents at 3 trials is ~6,900
-    # against a 5% budget of 3,986 -- and then warmup consumes everything, the
-    # surrogate never trains, and the run still reports success. Size warmup to
-    # leave most of the budget for actual acquisition.
-    n_reagents = sum(len(side) for side in reagent_lists)
-    warmup_trials = cfg.get("num_warmup_trials")
-    if warmup_trials is None:
-        affordable = int(budget) // max(1, 3 * n_reagents)
-        warmup_trials = max(1, min(3, affordable))
-        if affordable < 1:
-            logger.warning(
-                "A budget of %d evaluations is small for %d reagents: even one "
-                "warmup trial each costs about %d, leaving little or nothing for "
-                "the surrogate to learn from. Raise --budget (or cut the reactant "
-                "space) for the active-learning rounds to do anything.",
-                int(budget), n_reagents, n_reagents,
-            )
-        elif warmup_trials < 3:
-            logger.info(
-                "Using %d warmup trial(s) per reagent rather than 3, so warmup "
-                "does not consume the %d-evaluation budget.",
-                warmup_trials, int(budget),
-            )
-    warmup_trials = int(warmup_trials)
+    # Budget accounting follows the reference implementation and the paper's own
+    # runs: the budget is the *post-warmup* evaluation count. Upstream TS keeps
+    # `num_warmup_trials` and `num_ts_iterations` as independent knobs and never
+    # deducts one from the other, and this package's loop stops a series on
+    # `_sampled_after_warmup(sid) >= target_samples`. So `--budget` sets
+    # target_samples, and warmup is paid on top of it.
+    #
+    # `max_products_to_evaluate` is a different quantity: a hard cap on *all*
+    # evaluations, warmup included (loop.py breaks on it inside warmup and in the
+    # round loop). Setting it to the budget alone lets warmup consume the entire
+    # cap, after which the surrogate never trains and the run still exits 0.
+    # It has to cover warmup as well.
+    #
+    # Warmup size is set by `warmup_matrix_rounds` (default 3), not by
+    # `num_warmup_trials` -- the loop validates and logs the latter but never
+    # acts on it. Matrix warmup zips two shuffled, cycled reagent columns, so it
+    # costs about rounds * max(n_r1, n_r2) per series, not rounds * (n_r1 + n_r2).
+    warmup_rounds = int(cfg.get("warmup_matrix_rounds", 3))
+    widest_side = max((len(side) for side in reagent_lists), default=0)
+    warmup_estimate = warmup_rounds * widest_side
+    max_products = int(cfg.get("max_products_to_evaluate", warmup_estimate + int(budget)))
+    if warmup_estimate > int(budget):
+        logger.info(
+            "Warmup will cost about %d evaluations (%d rounds x %d reagents on the "
+            "widest side), more than the %d-evaluation acquisition budget itself. "
+            "That is the reference behaviour -- warmup is charged on top of the "
+            "budget, not taken out of it -- so expect roughly %d placements in "
+            "total. Lower warmup_matrix_rounds to spend less on it.",
+            warmup_estimate, warmup_rounds, widest_side, int(budget), max_products,
+        )
     run_config = {
         "sampling_method": "surrogate_al",
         "surrogate_model": cfg.get("surrogate_model", "ffnn_mve"),
@@ -239,10 +243,11 @@ def _run_surrogate_al_for_single_step(
         "featurization": cfg.get("featurization", "morgan_ohe_series"),
         "epsilon": float(cfg.get("epsilon", 0.05)),
         "training_mode": cfg.get("training_mode", "independent"),
-        "num_warmup_trials": warmup_trials,
+        "num_warmup_trials": int(cfg.get("num_warmup_trials", 3)),
+        "warmup_matrix_rounds": warmup_rounds,
         "n_batches": n_batches,
         "batch_size": int(cfg.get("batch_size", max(1, budget // n_batches))),
-        "max_products_to_evaluate": int(budget),
+        "max_products_to_evaluate": max_products,
         "evaluator_class_name": "PlacementEvaluator",
         "evaluator_arg": evaluator_arg,
         "output": sampling_dir,
