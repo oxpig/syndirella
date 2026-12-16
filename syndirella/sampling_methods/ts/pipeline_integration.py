@@ -248,9 +248,8 @@ def _run_surrogate_al_for_single_step(
         fraction = float(cfg.get("budget", 0.05))
         budget = max(1, int(round(fraction * n_total)))
     logger.info(
-        "Surrogate AL over %d x %d = %d candidate products; budget %d (%.2f%%).",
-        len(reagent_lists[0]), len(reagent_lists[1]), n_total, budget,
-        100.0 * budget / n_total if n_total else 0.0,
+        "Surrogate AL over %d x %d = %d candidate products.",
+        len(reagent_lists[0]), len(reagent_lists[1]), n_total,
     )
 
     results_filename = cfg.get("results_filename", "surrogate_al_results.csv")
@@ -296,14 +295,26 @@ def _run_surrogate_al_for_single_step(
     widest_side = max((len(side) for side in reagent_lists), default=0)
     warmup_estimate = warmup_rounds * widest_side
     max_products = int(cfg.get("max_products_to_evaluate", warmup_estimate + int(budget)))
+
+    # Say what the run will actually cost. --budget is the post-warmup figure,
+    # so reporting it alone understates the placements a user is about to pay
+    # for -- on a lopsided space warmup can be the larger half.
+    logger.info(
+        "Budget %d evaluations (%.2f%% of the space) for acquisition, plus about "
+        "%d for warmup (%d rounds x %d reagents on the widest side): roughly %d "
+        "placements in total, %.2f%% of the space. --budget is the post-warmup "
+        "count, as in the reference implementation; warmup is charged on top of "
+        "it, not taken out of it.",
+        int(budget), 100.0 * budget / n_total if n_total else 0.0,
+        warmup_estimate, warmup_rounds, widest_side, max_products,
+        100.0 * max_products / n_total if n_total else 0.0,
+    )
     if warmup_estimate > int(budget):
-        logger.info(
-            "Warmup will cost about %d evaluations (%d rounds x %d reagents on the "
-            "widest side), more than the %d-evaluation acquisition budget itself. "
-            "That is the reference behaviour -- warmup is charged on top of the "
-            "budget, not taken out of it -- so expect roughly %d placements in "
-            "total. Lower warmup_matrix_rounds to spend less on it.",
-            warmup_estimate, warmup_rounds, widest_side, int(budget), max_products,
+        logger.warning(
+            "Warmup (about %d evaluations) costs more than the acquisition budget "
+            "(%d) on this reactant space. Lower warmup_matrix_rounds, or raise "
+            "--budget, if you would rather spend the placements on acquisition.",
+            warmup_estimate, int(budget),
         )
     run_config = {
         "sampling_method": "surrogate_al",
