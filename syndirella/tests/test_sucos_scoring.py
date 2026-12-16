@@ -20,6 +20,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from rdkit.Chem.FeatMaps import FeatMaps
 
 from syndirella.sampling_methods import gnina, sucos
 from syndirella.sampling_methods.evaluators import SucosEvaluator
@@ -124,6 +125,109 @@ class TestSucosScoresRealMolecules(unittest.TestCase):
             LE=0.3, n_heavy_atoms=20, n_interactions=7.0,
         )
         self.assertFalse(np.isnan(score))
+
+
+@unittest.skipUnless(_hits_available(), f"example hits SDF not present at {HITS_PATH}")
+class TestTheNormalisationIsMoessers(unittest.TestCase):
+    """
+    The scores must be Moesser's *normalised* SuCOS, not the original.
+
+    The difference is the feature-map scoring mode. The original
+    (susanhleung/SuCOS, calc_SuCOS.py) used FeatMapScoreMode.All, which is not
+    normalised, can return a feature score above 1, and was clipped to [0, 1] to
+    cover for it. The normalised version (MarcMoesser/SuCOS,
+    calc_SuCOS_normalized.py) uses FeatMapScoreMode.Best, for which the
+    min(n_ref, n_probe) denominator genuinely bounds the score, and drops the
+    clips.
+
+    Reverting to All would silently inflate every score relative to the
+    published numbers, which is exactly the kind of change that leaves the suite
+    green, so it is pinned here.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hits = sucos.load_hits(HITS_PATH, HIT_NAMES)
+        cls.reference = sucos.build_joint_mol(cls.hits)
+
+    def test_the_default_scoring_mode_is_best(self):
+        import inspect
+
+        signature = inspect.signature(sucos.get_feature_map_score)
+        self.assertIs(
+            signature.parameters["score_mode"].default,
+            FeatMaps.FeatMapScoreMode.Best,
+            "the normalised SuCOS uses Best; All is the un-normalised original",
+        )
+        signature = inspect.signature(sucos.get_sucos_score)
+        self.assertIs(
+            signature.parameters["score_mode"].default,
+            FeatMaps.FeatMapScoreMode.Best,
+        )
+
+    def test_best_and_all_actually_differ_on_real_molecules(self):
+        """Guards the test above: if the modes agreed, it would prove nothing."""
+        best = sucos.get_feature_map_score(
+            self.reference, self.hits[0], FeatMaps.FeatMapScoreMode.Best
+        )
+        every = sucos.get_feature_map_score(
+            self.reference, self.hits[0], FeatMaps.FeatMapScoreMode.All
+        )
+        self.assertNotAlmostEqual(best, every, places=6)
+
+    def test_the_denominator_is_the_smaller_feature_count(self):
+        """fm_score = ScoreFeats(probe) / min(n_ref_feats, n_probe_feats)."""
+        ref_feats = sucos.get_mol_feats(self.reference)
+        probe_feats = sucos.get_mol_feats(self.hits[0])
+
+        feature_map = FeatMaps.FeatMap(
+            feats=ref_feats, weights=[1] * len(ref_feats), params=sucos._FM_PARAMS
+        )
+        feature_map.scoreMode = FeatMaps.FeatMapScoreMode.Best
+        expected = feature_map.ScoreFeats(probe_feats) / min(
+            len(ref_feats), len(probe_feats)
+        )
+
+        self.assertAlmostEqual(
+            sucos.get_feature_map_score(self.reference, self.hits[0]),
+            expected,
+            places=9,
+        )
+
+    def test_the_shape_term_is_protrusion_not_tanimoto(self):
+        from rdkit.Chem import rdShapeHelpers
+
+        protrude = rdShapeHelpers.ShapeProtrudeDist(
+            self.reference, self.hits[0], allowReordering=False
+        )
+        _, _, shape_score = sucos.get_sucos_score(self.reference, self.hits[0])
+        self.assertAlmostEqual(shape_score, 1.0 - protrude, places=9)
+
+    def test_protrusion_is_not_allowed_to_reorder(self):
+        """allowReordering=True gives a different, symmetric-ish answer."""
+        from rdkit.Chem import rdShapeHelpers
+
+        strict = rdShapeHelpers.ShapeProtrudeDist(
+            self.reference, self.hits[0], allowReordering=False
+        )
+        loose = rdShapeHelpers.ShapeProtrudeDist(
+            self.reference, self.hits[0], allowReordering=True
+        )
+        _, _, shape_score = sucos.get_sucos_score(self.reference, self.hits[0])
+        if abs(strict - loose) > 1e-9:
+            self.assertAlmostEqual(shape_score, 1.0 - strict, places=9)
+
+    def test_the_weights_are_one_half_each(self):
+        score, fm, shape = sucos.get_sucos_score(self.reference, self.hits[0])
+        self.assertAlmostEqual(score, 0.5 * fm + 0.5 * shape, places=9)
+
+    def test_normalised_scores_never_exceed_one(self):
+        """The whole point of the normalisation."""
+        for probe in self.hits:
+            for ref in (self.reference, *self.hits):
+                score, fm, shape = sucos.get_sucos_score(ref, probe)
+                self.assertLessEqual(fm, 1.0, "feature score exceeded 1")
+                self.assertLessEqual(score, 1.0, "SuCOS exceeded 1")
 
 
 class TestGninaDetection(unittest.TestCase):

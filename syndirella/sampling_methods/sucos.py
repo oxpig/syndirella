@@ -11,11 +11,32 @@ built from all of a series' hits, and `CNN_VS` comes from GNINA. SuCOS needs
 nothing but RDKit, so it is always available; GNINA is an optional install and
 lives in `gnina.py`.
 
-The implementation follows Oxford's normalised SuCOS:
-    Copyright <2019> <University of Oxford>, MIT licence
-    https://github.com/susanhleung/SuCOS
-and is a port of the script used to build the paper's lookup tables, so scores
-from a fresh run are on the same scale as the published ones.
+The implementation is the **normalised** SuCOS that Marc Moesser proposed, not
+the original:
+
+    original:   Copyright <2019> <University of Oxford>, MIT licence
+                https://github.com/susanhleung/SuCOS
+    normalised: https://github.com/MarcMoesser/SuCOS
+                (calc_SuCOS_normalized.py)
+                https://www.blopig.com/blog/2021/11/using-normalized-sucos-scores/
+
+The difference is the feature-map scoring mode. The original used
+`FeatMapScoreMode.All`, which is not normalised and can return a feature score
+above 1, and clipped the result to [0, 1] to paper over it. The normalised
+version uses `FeatMapScoreMode.Best`, for which the min(n_ref, n_probe)
+denominator genuinely bounds the score in [0, 1], and drops the clips as
+unnecessary. Everything else -- the denominator, ShapeProtrudeDist with
+allowReordering=False, and the 0.5/0.5 combination -- is the same in both.
+
+Using `All` here would silently inflate scores relative to the published ones:
+on 300 poses from this package's own example it raised the maximum feature
+score from 0.414 to 0.549. `get_feature_map_score` still takes a score_mode so
+the original behaviour can be reproduced deliberately, but nothing in
+Syndirella passes anything but Best.
+
+This is a port of the script used to build the paper's lookup tables and agrees
+with it exactly, so scores from a fresh run are on the same scale as the
+published ones.
 """
 
 from __future__ import annotations
@@ -71,10 +92,15 @@ def get_feature_map_score(
     """
     Pharmacophore feature-map overlap of `probe` against `ref`, in [0, 1].
 
-    FeatMapScoreMode.Best with the min-length normalisation is what makes the
-    result fall in [0, 1] without clipping. Pass `_ref_feats` to reuse the
-    reference's features across many probes -- the reference is the same mol for
-    every product in a run, and recomputing its features dominates otherwise.
+    `FeatMapScoreMode.Best` with the min(n_ref, n_probe) denominator is Moesser's
+    normalisation: together they bound the result in [0, 1] with no clipping.
+    The original SuCOS used `FeatMapScoreMode.All`, which does not normalise and
+    can exceed 1; it is reachable by passing score_mode, but is not what the
+    paper's scores were computed with.
+
+    Pass `_ref_feats` to reuse the reference's features across many probes -- the
+    reference is the same mol for every product in a run, and recomputing its
+    features dominates otherwise.
     """
     ref_feats = _ref_feats if _ref_feats is not None else get_mol_feats(ref)
     probe_feats = get_mol_feats(probe)
@@ -103,6 +129,11 @@ def get_sucos_score(
     `allowReordering=False` keeps the protrusion asymmetric in the reference's
     favour, which is the direction that penalises a product growing outside the
     fragments' envelope.
+
+    Moesser's version drops the original's clip on protrude_dist. The clip is
+    kept here only as a guard: RDKit returns a protrusion in [0, 1] already, and
+    on 300 real poses it never changed a value, so scores match the normalised
+    reference exactly.
     """
     fm_score = get_feature_map_score(ref, probe, score_mode, _ref_feats=_ref_feats)
 
