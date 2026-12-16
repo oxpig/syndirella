@@ -10,7 +10,7 @@ from typing import List, Optional, Union
 
 import pandas as pd
 
-from syndirella.sampling_methods.ts_rws.reagent import Reagent
+from syndirella.sampling_methods.reagent import Reagent
 
 
 def create_reagents(filename: str, num_to_select: Optional[int] = None) -> List[Reagent]:

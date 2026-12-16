@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from syndirella.sampling_methods.ts_rws.ts_main import _load_reagents_from_files
+from syndirella.sampling_methods.ts.ts_main import _load_reagents_from_files
 
 
 class TestTSRWSReagentLoading(unittest.TestCase):

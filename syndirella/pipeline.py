@@ -317,7 +317,7 @@ def elaborate_from_cobbler_workshops(cobbler_workshops: List[CobblersWorkshop],
             if use_ts_rws and workshop.num_steps == 1:
                 logger.info(f"Using TS/RWS sampling for single-step route: {workshop.scaffold}")
                 try:
-                    from syndirella.sampling_methods.ts_rws.pipeline_integration import (
+                    from syndirella.sampling_methods.ts.pipeline_integration import (
                         run_ts_rws_pipeline_for_single_step,
                         get_reaction_smarts_from_library
                     )
@@ -527,7 +527,7 @@ def elaborate_compound_with_manual_routes(product: str,
                 reagent_file_list.append(r2_file)
             
             # Load reagent files using TS/RWS function
-            from syndirella.sampling_methods.ts_rws.ts_main import _load_reagents_from_files
+            from syndirella.sampling_methods.ts.ts_main import _load_reagents_from_files
             reaction_name = reaction_names[0] if reaction_names else "Unknown"
             result = _load_reagents_from_files(reagent_file_list, reaction_name)
             

@@ -87,7 +87,7 @@ def run_ts_rws_pipeline_for_single_step(library,
         DataFrame with results
     """
     try:
-        from syndirella.sampling_methods.ts_rws.ts_main import run_ts_pipeline
+        from syndirella.sampling_methods.ts.ts_main import run_ts_pipeline
         
         logger.info(f"Running {method.upper()} pipeline for single-step route")
         

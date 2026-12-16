@@ -25,8 +25,8 @@ import numpy as np
 import pandas as pd
 from tqdm.auto import tqdm
 
-from syndirella.sampling_methods.ts_rws.ts_tabular_reagent import TabularTSReagent
-from syndirella.sampling_methods.ts_rws.disallow_tracker import DisallowTracker
+from syndirella.sampling_methods.ts.ts_tabular_reagent import TabularTSReagent
+from syndirella.sampling_methods.ts.disallow_tracker import DisallowTracker
 
 logger = logging.getLogger(__name__)
 

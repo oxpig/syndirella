@@ -31,7 +31,7 @@ import pandas as pd
 from rdkit import Chem
 from tqdm.auto import tqdm
 
-from syndirella.sampling_methods.ts_rws.tabular_ts_runner import (
+from syndirella.sampling_methods.ts.tabular_ts_runner import (
     _build_evaluator,
     _load_reagent_lists_from_files,
     _load_reagent_lists_from_series_cfg,

@@ -315,7 +315,7 @@ def run_size_baseline_command(settings: Dict[str, Any]) -> None:
 def run_tabular_ts_command(settings: Dict[str, Any]) -> None:
     """Run the standalone tabular Thompson Sampling command."""
     import json
-    from syndirella.sampling_methods.ts_rws.tabular_ts_runner import run_tabular_ts_standalone
+    from syndirella.sampling_methods.ts.tabular_ts_runner import run_tabular_ts_standalone
     from pathlib import Path
 
     ts_config_path = settings['ts_config']

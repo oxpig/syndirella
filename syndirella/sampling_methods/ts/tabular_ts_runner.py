@@ -28,7 +28,7 @@ import math
 
 import pandas as pd
 
-from syndirella.sampling_methods.ts_rws.tabular_ts_sampler import TabularTSSampler
+from syndirella.sampling_methods.ts.tabular_ts_sampler import TabularTSSampler
 
 logger = logging.getLogger(__name__)
 
@@ -300,7 +300,7 @@ def _run_single_series(
         logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
     )
     file_handler.setLevel(logging.INFO)
-    ts_rws_logger = logging.getLogger("syndirella.sampling_methods.ts_rws")
+    ts_rws_logger = logging.getLogger("syndirella.sampling_methods.ts")
     ts_rws_logger.addHandler(file_handler)
     ts_rws_logger.setLevel(logging.INFO)
 
