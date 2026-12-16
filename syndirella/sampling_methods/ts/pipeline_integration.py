@@ -190,11 +190,22 @@ def _run_surrogate_al_for_single_step(
         atom_diff_max=atom_diff_max,
     )
 
+    # Defaults are the paper's independent-surrogate configuration, because
+    # `--sampling surrogate-al` claims to be the method the paper recommends.
+    # n_batches matters most: without it the loop acquires one product at a
+    # time, which is the sequential behaviour the batching exists to avoid --
+    # the difference between the paper's 19.5 hours and 8.9 days.
+    n_batches = int(cfg.get("n_batches", 10))
     run_config = {
         "sampling_method": "surrogate_al",
-        "surrogate_model": cfg.get("surrogate_model", "rf"),
+        "surrogate_model": cfg.get("surrogate_model", "ffnn_mve"),
+        "acquisition_function": cfg.get("acquisition_function", "ts"),
+        "featurization": cfg.get("featurization", "morgan_ohe_series"),
+        "epsilon": float(cfg.get("epsilon", 0.05)),
         "training_mode": cfg.get("training_mode", "independent"),
-        "num_warmup_trials": int(cfg.get("num_warmup_trials", max(1, num_warmup))),
+        "num_warmup_trials": int(cfg.get("num_warmup_trials", 3)),
+        "n_batches": n_batches,
+        "batch_size": int(cfg.get("batch_size", max(1, budget // n_batches))),
         "max_products_to_evaluate": int(budget),
         "evaluator_class_name": "PlacementEvaluator",
         "evaluator_arg": evaluator_arg,
@@ -208,8 +219,16 @@ def _run_surrogate_al_for_single_step(
                 "reaction_smarts": reaction_smarts,
             }
         ],
+        "series_sampling": {
+            series_id: {
+                "n_products": int(n_total),
+                "n_batches": n_batches,
+                "target_samples": int(budget),
+                "batch_size": int(max(1, budget // n_batches)),
+            }
+        },
     }
-    for passthrough in ("epsilon", "batch_size", "batch_policy", "checkpoint",
+    for passthrough in ("batch_policy", "checkpoint",
                         "rws_cooling_schedule", "rws_gamma_0", "rws_gamma_min",
                         "rws_gamma_decay"):
         if passthrough in cfg:

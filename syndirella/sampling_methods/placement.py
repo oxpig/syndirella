@@ -78,6 +78,12 @@ def enumerate_products_for_pairs(
     from syndirella.sampling_methods.ts.minimal_library import create_minimal_library
 
     frames: List[pd.DataFrame] = []
+    # A pair whose products all fall outside the atom-difference window is an
+    # ordinary outcome, not an error: on a real target most pairs do. Count
+    # those and report once, so genuine failures stay visible in the log.
+    n_filtered = 0
+    n_empty = 0
+    failures: Dict[str, int] = {}
     for pair_idx, reagents in enumerate(pairs):
         try:
             temp_library = create_minimal_library(
@@ -99,6 +105,7 @@ def enumerate_products_for_pairs(
             products_df = synthesizer.get_products()
 
             if products_df is None or products_df.empty:
+                n_empty += 1
                 logger.debug("No products enumerated for pair %d.", pair_idx)
                 continue
 
@@ -118,7 +125,13 @@ def enumerate_products_for_pairs(
                     )
             frames.append(products_df)
         except Exception as exc:
-            logger.warning("Error enumerating products for pair %d: %s", pair_idx, exc)
+            message = str(exc)
+            if "All products filtered" in message:
+                n_filtered += 1
+                logger.debug("All products filtered out for pair %d.", pair_idx)
+            else:
+                failures[message] = failures.get(message, 0) + 1
+                logger.debug("Error enumerating products for pair %d: %s", pair_idx, exc)
             continue
         finally:
             # Release the per-pair objects promptly; a batch can hold many.
@@ -128,6 +141,15 @@ def enumerate_products_for_pairs(
                 del synthesizer
             if "products_df" in locals():
                 del products_df
+
+    if n_filtered or n_empty:
+        logger.info(
+            "%d of %d reactant combinations yielded no product within the "
+            "atom-difference window (%d filtered, %d enumerated nothing).",
+            n_filtered + n_empty, len(pairs), n_filtered, n_empty,
+        )
+    for message, count in sorted(failures.items(), key=lambda kv: -kv[1]):
+        logger.warning("Enumeration failed for %d pair(s): %s", count, message)
 
     if not frames:
         return None
