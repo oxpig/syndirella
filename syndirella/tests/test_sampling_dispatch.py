@@ -202,3 +202,259 @@ class TestSamplingFlags(unittest.TestCase):
                 json.dump({"num_ts_iterations": 50}, fh)
             cfg = _make_config(td, ts_config_path=path, sampling="surrogate-al")
             self.assertEqual(cfg.ts_rws_method, "ts")
+
+
+class TestRunTsPipelineDerivesReagents(unittest.TestCase):
+    """
+    run_ts_pipeline must get its reagents from the library it was handed.
+
+    It used to carry a `TODO: Extract reagents from library object` placeholder
+    that set reagent_lists = [] and then bailed with "No reagents loaded", so
+    `--sampling ts` only ever worked when given explicit --r1_file/--r2_file --
+    never from the library the pipeline had just built by database search.
+    """
+
+    def setUp(self):
+        from syndirella.sampling_methods import evaluators
+        from syndirella.sampling_methods.ts import ts_main
+        self.ts_main = ts_main
+        self.evaluators = evaluators
+        self._orig = ts_main.get_reagent_lists_from_library
+        # ts_main resolves the evaluator by bare class name off this module
+        class _StubEvaluator:
+            def __init__(self, arg):
+                pass
+            def evaluate(self, *a, **k):
+                return 0.0
+        evaluators._StubEvaluator = _StubEvaluator
+
+    def tearDown(self):
+        self.ts_main.get_reagent_lists_from_library = self._orig
+        delattr(self.evaluators, "_StubEvaluator")
+
+    def _call(self, library):
+        # ts_main requires an evaluator before it looks at reagents at all, so a
+        # stub stands in: this test is about where the reagents come from.
+        return self.ts_main.run_ts_pipeline(
+            library=library,
+            evaluator_class_name="_StubEvaluator",
+            evaluator_arg={"stub": True},
+            reaction_smarts="[C:1]>>[C:1]",
+            scaffold="CCO",
+            template_path="/tmp/t.pdb",
+            hits_path="/tmp/h.sdf",
+            hits_names=[],
+            output_dir=self.tmp,
+            route_uuid="uuid",
+            atom_diff_min=0,
+            atom_diff_max=10,
+            num_iterations=0,
+            num_warmup=0,
+        )
+
+    def test_library_reagents_are_requested(self):
+        """The library is consulted, not ignored in favour of an empty list."""
+        import tempfile
+        seen = []
+
+        def fake(library):
+            seen.append(library)
+            return None  # no analogues: bail cleanly, without running placement
+
+        self.ts_main.get_reagent_lists_from_library = fake
+        with tempfile.TemporaryDirectory() as self.tmp:
+            out = self._call(library="the-library")
+        self.assertEqual(seen, ["the-library"])
+        self.assertTrue(out.empty)
+
+    def test_no_analogues_returns_empty_rather_than_raising(self):
+        import tempfile
+        self.ts_main.get_reagent_lists_from_library = lambda library: None
+        with tempfile.TemporaryDirectory() as self.tmp:
+            out = self._call(library=object())
+        self.assertTrue(hasattr(out, "empty") and out.empty)
+
+
+class TestTsGetsADefaultEvaluator(unittest.TestCase):
+    """
+    `--sampling ts` with no --ts_config must still score something.
+
+    ts_main returns an empty frame when handed no evaluator, so before this the
+    TS path through the pipeline did nothing at all unless the user supplied a
+    JSON config naming an evaluator -- which is exactly the JSON the --sampling
+    flag exists to avoid.
+    """
+
+    def setUp(self):
+        from syndirella.sampling_methods.ts import pipeline_integration as pi
+        self.pi = pi
+        self._orig = pi.run_ts_rws_pipeline_for_single_step
+        import syndirella.sampling_methods.ts.ts_main as ts_main
+        self.ts_main = ts_main
+        self._orig_run = ts_main.run_ts_pipeline
+
+    def tearDown(self):
+        self.ts_main.run_ts_pipeline = self._orig_run
+
+    def _run(self, **overrides):
+        captured = {}
+
+        def fake_run_ts_pipeline(**kwargs):
+            captured.update(kwargs)
+            import pandas as pd
+            return pd.DataFrame()
+
+        self.ts_main.run_ts_pipeline = fake_run_ts_pipeline
+
+        class FakeReaction:
+            reaction_name = "Amidation"
+            reactants = []
+
+        class FakeLibrary:
+            reaction = FakeReaction()
+            analogues_dataframes = {}
+
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            kwargs = dict(
+                library=FakeLibrary(),
+                reaction_smarts="[C:1]>>[C:1]",
+                scaffold="CCO",
+                template_path="/tmp/t.pdb",
+                hits_path="/tmp/h.sdf",
+                hits_names=["hit1"],
+                output_dir=tmp,
+                route_uuid="uuid",
+                atom_diff_min=0,
+                atom_diff_max=10,
+                method="ts",
+            )
+            kwargs.update(overrides)
+            self.pi.run_ts_rws_pipeline_for_single_step(**kwargs)
+        return captured
+
+    def test_placement_evaluator_is_supplied_by_default(self):
+        captured = self._run()
+        self.assertEqual(captured.get("evaluator_class_name"), "PlacementEvaluator")
+        arg = captured.get("evaluator_arg") or {}
+        self.assertEqual(arg.get("template_path"), "/tmp/t.pdb")
+        self.assertEqual(arg.get("hits_path"), "/tmp/h.sdf")
+        self.assertEqual(arg.get("hits_names"), ["hit1"])
+        self.assertEqual(arg.get("scaffold"), "CCO")
+        self.assertEqual(arg.get("reaction_name"), "Amidation")
+        self.assertEqual(arg.get("aggregate"), "max")
+
+    def test_an_explicit_evaluator_is_left_alone(self):
+        """A --ts_config naming an evaluator must still win."""
+        captured = self._run(
+            evaluator_class_name="DatabaseLookupEvaluator",
+            evaluator_arg={"parquet_path": "/x.parquet"},
+        )
+        self.assertEqual(captured.get("evaluator_class_name"), "DatabaseLookupEvaluator")
+        self.assertEqual(captured.get("evaluator_arg"), {"parquet_path": "/x.parquet"})
+
+
+class TestReactionSmartsIsText(unittest.TestCase):
+    """
+    get_reaction_smarts_from_library must return SMIRKS text, not a reaction.
+
+    `SMARTSHandler.reaction_smarts` maps names to compiled ChemicalReaction
+    objects. Returning one broke the sampling path twice over: writing the run
+    config raised "Object of type ChemicalReaction is not JSON serializable",
+    and create_minimal_library cannot pass a compiled reaction back through
+    ReactionFromSmarts when enumerating each reactant combination.
+    """
+
+    def test_real_handler_exposes_smirks_text(self):
+        from syndirella.route.SMARTSHandler import SMARTSHandler
+        handler = SMARTSHandler()
+        self.assertTrue(handler.reaction_smirks_str)
+        self.assertEqual(set(handler.reaction_smirks_str), set(handler.reaction_smarts))
+        for name, smirks in handler.reaction_smirks_str.items():
+            self.assertIsInstance(smirks, str, f"{name} is not text")
+
+    def test_extractor_returns_json_safe_text(self):
+        import json
+        from syndirella.route.SMARTSHandler import SMARTSHandler
+        from syndirella.sampling_methods.ts.pipeline_integration import (
+            get_reaction_smarts_from_library,
+        )
+        handler = SMARTSHandler()
+        name = next(iter(handler.reaction_smirks_str))
+
+        class FakeReaction:
+            reaction_name = name
+            smarts_handler = handler
+
+        class FakeLibrary:
+            reaction = FakeReaction()
+
+        smirks = get_reaction_smarts_from_library(FakeLibrary())
+        self.assertIsInstance(smirks, str)
+        json.dumps({"reaction_smarts": smirks})  # must not raise
+
+    def test_extractor_recovers_text_from_a_compiled_only_handler(self):
+        """Handlers predating reaction_smirks_str still work."""
+        from rdkit.Chem import rdChemReactions
+        from syndirella.sampling_methods.ts.pipeline_integration import (
+            get_reaction_smarts_from_library,
+        )
+        smirks = "[C:1](=[O:2])[Cl].[N:3]>>[C:1](=[O:2])[N:3]"
+
+        class OldHandler:
+            reaction_smarts = {"rxn": rdChemReactions.ReactionFromSmarts(smirks)}
+
+        class FakeReaction:
+            reaction_name = "rxn"
+            smarts_handler = OldHandler()
+
+        class FakeLibrary:
+            reaction = FakeReaction()
+
+        out = get_reaction_smarts_from_library(FakeLibrary())
+        self.assertIsInstance(out, str)
+        self.assertIsNotNone(rdChemReactions.ReactionFromSmarts(out))
+
+    def test_missing_handler_returns_none(self):
+        from syndirella.sampling_methods.ts.pipeline_integration import (
+            get_reaction_smarts_from_library,
+        )
+        self.assertIsNone(get_reaction_smarts_from_library(object()))
+
+
+class TestExplicitSamplingDoesNotFallBack(unittest.TestCase):
+    """
+    A failed --sampling run must stop, not quietly enumerate everything.
+
+    The fallback places the whole enumerated space, which is hours of
+    Fragmenstein and produces output that looks like a successful sampling run.
+    Someone who passed --sampling asked for sampling.
+    """
+
+    def test_config_records_an_explicit_request(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _make_config(tmp, sampling="surrogate-al")
+        self.assertTrue(cfg.use_ts_rws)
+        self.assertTrue(cfg.sampling_explicit)
+
+    def test_size_is_not_an_explicit_sampling_request(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _make_config(tmp, sampling="size")
+        self.assertFalse(cfg.use_ts_rws)
+        self.assertFalse(cfg.sampling_explicit)
+
+    def test_no_flag_is_not_explicit(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _make_config(tmp)
+        self.assertFalse(cfg.sampling_explicit)
+
+    def test_a_config_file_request_still_falls_back(self):
+        """Sampling inferred from a config is not an explicit --sampling ask."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _config_with(tmp, {"sampling_method": "surrogate_al"})
+        self.assertTrue(cfg.use_ts_rws)
+        self.assertFalse(cfg.sampling_explicit)

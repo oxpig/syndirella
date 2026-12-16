@@ -46,6 +46,7 @@ class CustomSMARTSHandler(SMARTSHandler):
         
         # Add our custom reaction
         self.reaction_smarts[reaction_name] = ReactionFromSmarts(reaction_smarts)
+        self.reaction_smirks_str[reaction_name] = reaction_smarts
         
         # Parse SMARTS to populate reactant/product dicts
         reactants_part, products_part = reaction_smarts.split(">>")

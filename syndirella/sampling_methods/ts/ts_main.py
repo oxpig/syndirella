@@ -17,6 +17,10 @@ from rdkit import Chem
 
 import syndirella.utils.fairy as fairy
 from syndirella.sampling_methods import placement
+from syndirella.sampling_methods.reagent_utils import (
+    get_base_reactant_mols_from_library,
+    get_reagent_lists_from_library,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -150,12 +154,17 @@ def run_ts_pipeline(library,
                 base_reactant_mols = loaded_base_reactant_mols
         
         if reagent_lists is None:
-            logger.info("Loading reagents from library")
-            # TODO: Extract reagents from library object
-            # For now, this is a placeholder
-            reagent_lists = []
+            logger.info("Deriving reagents from the library's analogues")
+            reagent_lists = get_reagent_lists_from_library(library)
+            if reagent_lists is None:
+                logger.error(
+                    "Could not derive reagent lists from the library. Thompson "
+                    "sampling needs either a library whose database search found "
+                    "analogues for both reactants, or explicit --r1_file/--r2_file."
+                )
+                return pd.DataFrame()
             if base_reactant_mols is None:
-                base_reactant_mols = {}
+                base_reactant_mols = get_base_reactant_mols_from_library(library)
     
     logger.info(f"Loaded {len(reagent_lists)} reactant sets for TS sampling")
     for i, reagents in enumerate(reagent_lists):

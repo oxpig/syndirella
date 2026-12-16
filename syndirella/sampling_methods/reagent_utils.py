@@ -6,11 +6,15 @@ Ported from TS_2025/src/rws_utils.py, adapted to support both .smi files and Dat
 
 import gzip
 import pickle
-from typing import List, Optional, Union
+import logging
+from typing import Dict, List, Optional, Union
 
 import pandas as pd
+from rdkit import Chem
 
 from syndirella.sampling_methods.reagent import Reagent
+
+logger = logging.getLogger(__name__)
 
 
 def create_reagents(filename: str, num_to_select: Optional[int] = None) -> List[Reagent]:
@@ -146,3 +150,50 @@ def read_reagents(reagent_file_list: List[str],
     
     return reagents
 
+
+def get_reagent_lists_from_library(library) -> Optional[List[List[str]]]:
+    """
+    Extract per-position reagent SMILES from a Library's analogue frames.
+
+    This is the step ts_main never had: it carried a "TODO: Extract reagents
+    from library object" placeholder that returned an empty list, so the
+    integrated sampling path could only ever work from explicit reagent files.
+    The analogues the pipeline already found by database search live in
+    library.analogues_dataframes, keyed 'r1', 'r2', ... with a '<prefix>_smiles'
+    column.
+
+    Returns one SMILES list per reactant position, or None if the library has no
+    usable analogues.
+    """
+    frames = getattr(library, "analogues_dataframes", None)
+    if not frames:
+        logger.warning("Library has no analogues_dataframes; cannot derive reagent lists.")
+        return None
+
+    reagent_lists: List[List[str]] = []
+    for prefix in sorted(frames.keys()):
+        entry = frames[prefix]
+        df = entry[0] if isinstance(entry, tuple) else entry
+        column = f"{prefix}_smiles"
+        if df is None or column not in getattr(df, "columns", []):
+            logger.warning("Library analogues for %s have no %s column.", prefix, column)
+            return None
+        smiles = df[column].dropna().astype(str).unique().tolist()
+        if not smiles:
+            logger.warning("Library analogues for %s are empty.", prefix)
+            return None
+        reagent_lists.append(smiles)
+
+    if len(reagent_lists) != 2:
+        logger.warning(
+            "Reactant-space sampling expects 2 reactant positions, library has %d.",
+            len(reagent_lists),
+        )
+        return None
+    return reagent_lists
+
+
+def get_base_reactant_mols_from_library(library) -> Dict[int, Chem.Mol]:
+    """The library's original reactants, 1-indexed as create_minimal_library expects."""
+    reactants = getattr(getattr(library, "reaction", None), "reactants", None) or []
+    return {i + 1: mol for i, mol in enumerate(reactants) if mol is not None}

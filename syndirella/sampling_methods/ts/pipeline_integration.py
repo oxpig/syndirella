@@ -4,10 +4,17 @@ Pipeline integration for TS/RWS in syndirella.
 """
 
 import logging
+import os
+
 import pandas as pd
-from typing import Dict, Optional, List
+from typing import Any, Dict, Optional, List
 
 from rdkit import Chem
+
+from syndirella.sampling_methods.reagent_utils import (
+    get_base_reactant_mols_from_library,
+    get_reagent_lists_from_library,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,69 +30,71 @@ def get_reaction_smarts_from_library(library) -> Optional[str]:
         SMARTS string or None if not available
     """
     try:
-        if hasattr(library, 'reaction') and hasattr(library.reaction, 'reaction_name'):
-            reaction_name = library.reaction.reaction_name
-            if hasattr(library.reaction, 'smarts_handler'):
-                smarts_handler = library.reaction.smarts_handler
-                if hasattr(smarts_handler, 'reaction_smarts'):
-                    reaction_smarts = smarts_handler.reaction_smarts
-                    if reaction_name in reaction_smarts:
-                        # Extract SMARTS from the reaction pattern
-                        # This is a simplified version - may need adjustment based on actual structure
-                        return reaction_smarts[reaction_name]
+        reaction = getattr(library, "reaction", None)
+        reaction_name = getattr(reaction, "reaction_name", None)
+        handler = getattr(reaction, "smarts_handler", None)
+        if not (reaction_name and handler):
+            return None
+
+        # Prefer the SMIRKS text. smarts_handler.reaction_smarts holds compiled
+        # ChemicalReaction objects, and returning one of those is what used to
+        # break this path: it is not JSON serialisable, so writing the sampling
+        # run config raised, and it cannot be passed back to ReactionFromSmarts
+        # when each reactant combination is enumerated.
+        as_text = getattr(handler, "reaction_smirks_str", None)
+        if as_text and reaction_name in as_text:
+            return as_text[reaction_name]
+
+        # Older handlers keep only the compiled form; recover the text from it.
+        compiled = getattr(handler, "reaction_smarts", None) or {}
+        if reaction_name in compiled:
+            from rdkit.Chem import rdChemReactions
+            smirks = rdChemReactions.ReactionToSmarts(compiled[reaction_name])
+            if smirks:
+                logger.debug("Recovered SMIRKS for %s from the compiled reaction.", reaction_name)
+                return smirks
     except Exception as e:
         logger.warning(f"Could not extract reaction SMARTS: {e}")
-    
+
     return None
 
 
 
-def get_reagent_lists_from_library(library) -> Optional[List[List[str]]]:
+def build_placement_evaluator_arg(cfg: Dict[str, Any], *, template_path: str,
+                                 hits_path: str, hits_names, scaffold: str,
+                                 reaction_smarts: str, reaction_name: str,
+                                 output_dir: str, route_uuid: str,
+                                 atom_diff_min: int, atom_diff_max: int) -> Dict[str, Any]:
     """
-    Extract per-position reagent SMILES from a Library's analogue frames.
+    Build the PlacementEvaluator config both sampling methods score with.
 
-    This is the step ts_main never had: it carried a "TODO: Extract reagents
-    from library object" placeholder that returned an empty list, so the
-    integrated sampling path could only ever work from explicit reagent files.
-    The analogues the pipeline already found by database search live in
-    library.analogues_dataframes, keyed 'r1', 'r2', ... with a '<prefix>_smiles'
-    column.
-
-    Returns one SMILES list per reactant position, or None if the library has no
-    usable analogues.
+    Thompson sampling and surrogate AL ask different questions of the reactant
+    space but score a placed pose identically, so they take the same evaluator.
+    Keeping its construction here is what lets `--sampling ts` work on a fresh
+    target with no JSON: without it, the TS path reached ts_main with no
+    evaluator at all and returned an empty frame.
     """
-    frames = getattr(library, "analogues_dataframes", None)
-    if not frames:
-        logger.warning("Library has no analogues_dataframes; cannot derive reagent lists.")
-        return None
-
-    reagent_lists: List[List[str]] = []
-    for prefix in sorted(frames.keys()):
-        entry = frames[prefix]
-        df = entry[0] if isinstance(entry, tuple) else entry
-        column = f"{prefix}_smiles"
-        if df is None or column not in getattr(df, "columns", []):
-            logger.warning("Library analogues for %s have no %s column.", prefix, column)
-            return None
-        smiles = df[column].dropna().astype(str).unique().tolist()
-        if not smiles:
-            logger.warning("Library analogues for %s are empty.", prefix)
-            return None
-        reagent_lists.append(smiles)
-
-    if len(reagent_lists) != 2:
-        logger.warning(
-            "Reactant-space sampling expects 2 reactant positions, library has %d.",
-            len(reagent_lists),
-        )
-        return None
-    return reagent_lists
-
-
-def get_base_reactant_mols_from_library(library) -> Dict[int, Chem.Mol]:
-    """The library's original reactants, 1-indexed as create_minimal_library expects."""
-    reactants = getattr(getattr(library, "reaction", None), "reactants", None) or []
-    return {i + 1: mol for i, mol in enumerate(reactants) if mol is not None}
+    return {
+        "template_path": template_path,
+        "hits_path": hits_path,
+        "hits_names": list(hits_names or []),
+        "scaffold": scaffold,
+        "reaction_smarts": reaction_smarts,
+        "reaction_name": reaction_name,
+        "output_dir": output_dir,
+        "route_uuid": route_uuid,
+        "atom_diff_min": atom_diff_min,
+        "atom_diff_max": atom_diff_max,
+        "pose_evaluator_class_name": cfg.get("pose_evaluator_class_name", "CombinedScoreEvaluator"),
+        "pose_evaluator_arg": cfg.get("pose_evaluator_arg", {}),
+        "n_cores": cfg.get("n_cores"),
+        "placement_chunk_size": cfg.get("placement_chunk_size"),
+        "evaluation_batch_size": cfg.get("evaluation_batch_size", 200),
+        "aggregate": cfg.get("aggregate", "max"),
+        "fragmenstein_expand_isomers": cfg.get("fragmenstein_expand_isomers", False),
+        "fragmenstein_use_interactions": cfg.get("fragmenstein_use_interactions", False),
+        "fragmenstein_use_pyrosetta": cfg.get("fragmenstein_use_pyrosetta", False),
+    }
 
 
 def _write_reactant_list_json(path: str, series_id: str,
@@ -167,27 +176,19 @@ def _run_surrogate_al_for_single_step(
     )
 
     results_filename = cfg.get("results_filename", "surrogate_al_results.csv")
-    evaluator_arg = {
-        "template_path": template_path,
-        "hits_path": hits_path,
-        "hits_names": list(hits_names or []),
-        "scaffold": scaffold,
-        "reaction_smarts": reaction_smarts,
-        "reaction_name": reaction_name,
-        "output_dir": sampling_dir,
-        "route_uuid": route_uuid,
-        "atom_diff_min": atom_diff_min,
-        "atom_diff_max": atom_diff_max,
-        "pose_evaluator_class_name": cfg.get("pose_evaluator_class_name", "CombinedScoreEvaluator"),
-        "pose_evaluator_arg": cfg.get("pose_evaluator_arg", {}),
-        "n_cores": cfg.get("n_cores"),
-        "placement_chunk_size": cfg.get("placement_chunk_size"),
-        "evaluation_batch_size": cfg.get("evaluation_batch_size", 200),
-        "aggregate": cfg.get("aggregate", "max"),
-        "fragmenstein_expand_isomers": cfg.get("fragmenstein_expand_isomers", False),
-        "fragmenstein_use_interactions": cfg.get("fragmenstein_use_interactions", False),
-        "fragmenstein_use_pyrosetta": cfg.get("fragmenstein_use_pyrosetta", False),
-    }
+    evaluator_arg = build_placement_evaluator_arg(
+        cfg,
+        template_path=template_path,
+        hits_path=hits_path,
+        hits_names=hits_names,
+        scaffold=scaffold,
+        reaction_smarts=reaction_smarts,
+        reaction_name=reaction_name,
+        output_dir=sampling_dir,
+        route_uuid=route_uuid,
+        atom_diff_min=atom_diff_min,
+        atom_diff_max=atom_diff_max,
+    )
 
     run_config = {
         "sampling_method": "surrogate_al",
@@ -286,6 +287,37 @@ def run_ts_rws_pipeline_for_single_step(library,
         logger.info(f"Running {method.upper()} pipeline for single-step route")
         
         if method.lower() == 'ts':
+            # Without an evaluator ts_main returns an empty frame, so a run with
+            # no --ts_config would silently do nothing. Give it the same
+            # placement-backed evaluator the surrogate path builds, so
+            # `--sampling ts` works on a fresh target straight from the CLI.
+            if not evaluator_class_name:
+                cfg = dict(ts_config_dict or {})
+                sampling_dir = os.path.join(output_dir, "ts")
+                os.makedirs(sampling_dir, exist_ok=True)
+                evaluator_class_name = "PlacementEvaluator"
+                evaluator_arg = build_placement_evaluator_arg(
+                    cfg,
+                    template_path=template_path,
+                    hits_path=hits_path,
+                    hits_names=hits_names,
+                    scaffold=scaffold,
+                    reaction_smarts=reaction_smarts,
+                    reaction_name=getattr(
+                        getattr(library, "reaction", None), "reaction_name", ""
+                    ) or "",
+                    output_dir=sampling_dir,
+                    route_uuid=route_uuid,
+                    atom_diff_min=atom_diff_min,
+                    atom_diff_max=atom_diff_max,
+                )
+                evaluator_arg["base_reactant_mols"] = get_base_reactant_mols_from_library(library)
+                evaluator_arg["scaffold_placements"] = scaffold_placements
+                logger.info(
+                    "No evaluator configured; scoring Thompson sampling with "
+                    "PlacementEvaluator over Fragmenstein placements."
+                )
+
             results_df = run_ts_pipeline(
                 library=library,
                 reaction_smarts=reaction_smarts,

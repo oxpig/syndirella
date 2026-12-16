@@ -106,6 +106,9 @@ class PipelineConfig:
 
     # Reactant-space sampling, selectable without a config file (Phase 2d).
     sampling: Optional[str] = None      # 'size' (default), 'ts' or 'surrogate-al'
+    # Set when --sampling selected a sampling method, as opposed to it being
+    # inferred from a config file. An explicit request must not fall back.
+    sampling_explicit: bool = False
     budget: Optional[float] = None      # fraction of the enumerated space to score
 
     def __post_init__(self):
@@ -202,6 +205,7 @@ class PipelineConfig:
                     )
                 else:
                     self.use_ts_rws = True
+                    self.sampling_explicit = True
                     self.ts_rws_method = SAMPLING_CHOICES[choice]
                     sampling_cfg = dict(self.ts_config_dict or {})
                     sampling_cfg['sampling_method'] = SAMPLING_CHOICES[choice]
@@ -352,6 +356,7 @@ def elaborate_from_cobbler_workshops(cobbler_workshops: List[CobblersWorkshop],
                                      additional_info=None,
                                      substructure_check_products: bool = False,
                                      use_ts_rws: bool = False,
+                                     sampling_explicit: bool = False,
                                      ts_rws_method: str = 'ts',
                                      ts_rws_num_iterations: int = 1000,
                                      ts_rws_num_warmup: int = 5,
@@ -459,6 +464,17 @@ def elaborate_from_cobbler_workshops(cobbler_workshops: List[CobblersWorkshop],
                     
                 except Exception as e:
                     tb = traceback.format_exc()
+                    if sampling_explicit:
+                        # Falling back here would place the entire enumerated
+                        # space -- hours of Fragmenstein, and a result that
+                        # looks like a successful sampling run but is not one.
+                        # Someone who passed --sampling asked for sampling.
+                        logger.error(
+                            "Reactant-space sampling failed and --sampling was requested "
+                            "explicitly, so the run stops rather than silently placing the "
+                            "full enumeration instead.\n%s", tb
+                        )
+                        raise
                     logger.warning(f"TS/RWS pipeline failed: {e}. Falling back to normal pipeline.\n{tb}")
                     # Fall through to normal pipeline
             
@@ -559,6 +575,7 @@ def elaborate_compound_with_manual_routes(product: str,
                                           additional_info=None,
                                           substructure_check_products: bool = False,
                                           use_ts_rws: bool = False,
+                                          sampling_explicit: bool = False,
                                           ts_rws_method: str = 'ts',
                                           ts_rws_num_iterations: int = 1000,
                                           ts_rws_num_warmup: int = 5,
@@ -664,6 +681,7 @@ def elaborate_compound_with_manual_routes(product: str,
             scaffold_placements=scaffold_placements,
             substructure_check_products=substructure_check_products,
             use_ts_rws=use_ts_rws,
+            sampling_explicit=sampling_explicit,
             ts_rws_method=ts_rws_method,
             ts_rws_num_iterations=ts_rws_num_iterations,
             ts_rws_num_warmup=ts_rws_num_warmup,
@@ -711,6 +729,7 @@ def elaborate_compound_full_auto(product: str,
                                  additional_info=None,
                                  substructure_check_products: bool = False,
                                  use_ts_rws: bool = False,
+                                 sampling_explicit: bool = False,
                                  ts_rws_method: str = 'ts',
                                  ts_rws_num_iterations: int = 1000,
                                  ts_rws_num_warmup: int = 5,
@@ -773,6 +792,7 @@ def elaborate_compound_full_auto(product: str,
             scaffold_placements=scaffold_placements,
             substructure_check_products=substructure_check_products,
             use_ts_rws=use_ts_rws,
+            sampling_explicit=sampling_explicit,
             ts_rws_method=ts_rws_method,
             ts_rws_num_iterations=ts_rws_num_iterations,
             ts_rws_num_warmup=ts_rws_num_warmup,
@@ -841,6 +861,7 @@ def process_row(row: pd.Series, config: PipelineConfig):
                 assert_scaffold_intra_geom_flatness=config.assert_scaffold_intra_geom_flatness,
                 substructure_check_products= config.substructure_check_products,
                 use_ts_rws=config.use_ts_rws,
+                sampling_explicit=config.sampling_explicit,
                 ts_rws_method=config.ts_rws_method,
                 ts_rws_num_iterations=config.ts_rws_num_iterations,
                 ts_rws_num_warmup=config.ts_rws_num_warmup,
@@ -882,6 +903,7 @@ def process_row(row: pd.Series, config: PipelineConfig):
                 assert_scaffold_intra_geom_flatness=config.assert_scaffold_intra_geom_flatness,
                 substructure_check_products=config.substructure_check_products,
                 use_ts_rws=config.use_ts_rws,
+                sampling_explicit=config.sampling_explicit,
                 ts_rws_method=config.ts_rws_method,
                 ts_rws_num_iterations=config.ts_rws_num_iterations,
                 ts_rws_num_warmup=config.ts_rws_num_warmup,
