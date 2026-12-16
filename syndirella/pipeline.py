@@ -6,6 +6,7 @@ This script contains the main pipeline for syndirella.
 """
 
 import datetime
+import json
 import logging
 import os
 import time
@@ -39,7 +40,7 @@ class PipelineConfig:
     output_dir: str
     template_dir: str
     hits_path: str
-    batch_num: int
+    batch_num: Optional[int]  # None when place_full_enumeration
     atom_diff_min: int
     atom_diff_max: int
     scaffold_place_num: int
@@ -56,22 +57,129 @@ class PipelineConfig:
     assert_scaffold_intra_geom_flatness: bool = True
     substructure_check_products: bool = False
     
+    # TS/RWS settings
+    use_ts_rws: bool = False
+    ts_rws_method: str = 'ts'  # 'ts', 'rws', or 'cooling_rws'
+    ts_rws_num_iterations: int = 1000
+    ts_rws_num_warmup: int = 5
+    ts_rws_score_metric: str = '∆G_bound'  # '∆∆G', '∆G_bound', '∆G_unbound', 'comRMSD', 'num_successful', 'percent_successful'
+    ts_rws_score_function: str = 'min'  # 'min', 'max', 'mean', 'median', 'sum'
+    ts_config_path: Optional[str] = None  # Path to TS configuration JSON file
+    ts_config_dict: Optional[Dict] = None  # Loaded TS configuration dictionary
+    
+    # Fragmenstein settings
+    fragmenstein_expand_isomers: bool = False
+    fragmenstein_use_interactions: bool = False
+    fragmenstein_use_pyrosetta: bool = False
+    
+    # Reagent file settings (only for manual routes, 1-step reactions)
+    r1_file: Optional[str] = None
+    r2_file: Optional[str] = None
+    
+    # Placement parallelism
+    n_cores: Optional[int] = None
+    
+    # Full enumeration: no reactant cap, no atom-diff filter, no placement cap
+    place_full_enumeration: bool = False
+    
+    # Chunked placement: when set, place in chunks and save incrementally
+    placement_chunk_size: Optional[int] = None
+    # Resume chunked placement from existing chunk files (skip clearing output)
+    placement_resume: bool = False
+    # Chunked placement memory controls
+    placement_reinit_lab_every_n_chunks: int = 1
+    placement_force_gc: bool = True
+    placement_cleanup_temp_each_chunk: bool = True
+    # Full enumeration product generation/output controls
+    full_enum_reactant_chunk_size: Optional[int] = None
+    skip_final_products_csv: bool = False
+
     def __post_init__(self):
         if self.additional_columns is None:
             self.additional_columns = ['compound_set']
+        
+        # Load TS config file if provided
+        if self.ts_config_path and os.path.exists(self.ts_config_path):
+            try:
+                with open(self.ts_config_path, 'r') as f:
+                    self.ts_config_dict = json.load(f)
+                
+                # Auto-enable TS/RWS if config file is provided and contains TS/RWS config fields
+                # Detect TS config by 'num_ts_iterations' key
+                # Detect cooling-RWS by sampling.method/sampling_method == cooling_rws
+                # Detect RWS config by 'max_products_to_evaluate' key (and no 'num_ts_iterations')
+                if self.ts_config_dict:
+                    has_ts_fields = 'num_ts_iterations' in self.ts_config_dict
+                    has_rws_fields = 'max_products_to_evaluate' in self.ts_config_dict and 'num_ts_iterations' not in self.ts_config_dict
+                    has_evaluator = 'evaluator_class_name' in self.ts_config_dict
+                    sampling_block = self.ts_config_dict.get('sampling', {})
+                    if not isinstance(sampling_block, dict):
+                        sampling_block = {}
+                    sampling_method = sampling_block.get('method', self.ts_config_dict.get('sampling_method'))
+                    has_cooling_rws = sampling_method == 'cooling_rws'
+                    
+                    if has_ts_fields or has_rws_fields or has_evaluator or has_cooling_rws:
+                        self.use_ts_rws = True
+                        if has_ts_fields:
+                            logger.info(f"TS/RWS automatically enabled - detected TS config (has 'num_ts_iterations')")
+                            self.ts_rws_method = 'ts'
+                        elif has_cooling_rws:
+                            logger.info("TS/RWS automatically enabled - detected cooling_rws sampling method")
+                            self.ts_rws_method = 'cooling_rws'
+                        elif has_rws_fields:
+                            logger.info(f"TS/RWS automatically enabled - detected RWS config (has 'max_products_to_evaluate')")
+                            self.ts_rws_method = 'rws'
+                        else:
+                            logger.info(f"TS/RWS automatically enabled due to evaluator_class_name in config")
+                
+                # Validate TS_2025 config structure
+                if self.ts_config_dict:
+                    # Check for TS config (has num_ts_iterations)
+                    if 'num_ts_iterations' in self.ts_config_dict:
+                        logger.info(f"Loaded TS configuration (TS_2025 format) from {self.ts_config_path}")
+                        # Map TS_2025 config fields to syndirella settings
+                        if 'num_ts_iterations' in self.ts_config_dict:
+                            self.ts_rws_num_iterations = self.ts_config_dict.get('num_ts_iterations', self.ts_rws_num_iterations)
+                        if 'num_warmup_trials' in self.ts_config_dict:
+                            self.ts_rws_num_warmup = self.ts_config_dict.get('num_warmup_trials', self.ts_rws_num_warmup)
+                        if 'ts_mode' in self.ts_config_dict:
+                            # Map ts_mode to score_function: "maximize" -> "max", "minimize" -> "min"
+                            ts_mode = self.ts_config_dict.get('ts_mode', 'maximize')
+                            self.ts_rws_score_function = 'max' if ts_mode == 'maximize' else 'min'
+                    # Check for RWS config (has max_products_to_evaluate)
+                    elif 'max_products_to_evaluate' in self.ts_config_dict:
+                        logger.info(f"Loaded RWS configuration (TS_2025 format) from {self.ts_config_path}")
+                        if 'num_warmup_trials' in self.ts_config_dict:
+                            self.ts_rws_num_warmup = self.ts_config_dict.get('num_warmup_trials', self.ts_rws_num_warmup)
+                    else:
+                        logger.info(f"Loaded TS configuration (generic format) from {self.ts_config_path}")
+            except Exception as e:
+                logger.warning(f"Failed to load TS config file {self.ts_config_path}: {e}")
+                self.ts_config_dict = None
+        elif self.ts_config_path:
+            logger.warning(f"TS config file not found: {self.ts_config_path}")
+        
+        # Validate reagent files if specified
+        if self.r1_file or self.r2_file:
+            if not self.manual_routes:
+                raise ValueError("Reagent files (--r1_file, --r2_file) can only be used with manual routes (--manual flag). Auto routes are not supported.")
+            logger.warning("Using reagent files from user. No validation is performed to ensure these reagents match the specified route. Please verify compatibility.")
     
     @classmethod
     def from_settings(cls, settings: Dict) -> 'PipelineConfig':
         """Create PipelineConfig from settings dictionary."""
         try:
+            batch_num = settings['batch_num']
+            if settings.get('place_full_enumeration', False):
+                batch_num = None
             return cls(
                 csv_path=settings['input'],
                 output_dir=settings['output'],
                 template_dir=settings['templates'],
                 hits_path=settings['hits_path'],
-                batch_num=settings['batch_num'],
+                batch_num=batch_num,
                 atom_diff_min=settings['atom_diff_min'],
-                atom_diff_max=settings['atom_diff_max'],
+                atom_diff_max=settings['atom_diff_max'] if not settings.get('place_full_enumeration', False) else 999,
                 scaffold_place_num=settings['scaffold_place_num'],
                 retro_tool=RetrosynthesisTool.from_string(settings.get('retro_tool', DEFAULT_RETROSYNTHESIS_TOOL.value)),
                 db_search_tool=DatabaseSearchTool.from_string(settings.get('db_search_tool', DEFAULT_DATABASE_SEARCH_TOOL.value)),
@@ -81,7 +189,28 @@ class PipelineConfig:
                 elab_single_reactant=settings.get('elab_single_reactant', False),
                 reference_db=settings.get('reference_db', None),
                 assert_scaffold_intra_geom_flatness=not settings.get('no_assert_scaffold_intra_geom_flatness', False),
-                substructure_check_products=settings.get('substructure_check_products', False)
+                substructure_check_products=settings.get('substructure_check_products', False),
+                use_ts_rws=settings.get('use_ts_rws', False),
+                ts_rws_method=settings.get('ts_rws_method', 'ts'),
+                ts_rws_num_iterations=settings.get('ts_rws_num_iterations', 1000),
+                ts_rws_num_warmup=settings.get('ts_rws_num_warmup', 5),
+                ts_rws_score_metric=settings.get('ts_rws_score_metric', '∆G_bound'),
+                ts_rws_score_function=settings.get('ts_rws_score_function', 'min'),
+                ts_config_path=settings.get('ts_config', None),
+                fragmenstein_expand_isomers=settings.get('fragmenstein_expand_isomers', False),
+                fragmenstein_use_interactions=settings.get('fragmenstein_use_interactions', False),
+                fragmenstein_use_pyrosetta=settings.get('fragmenstein_use_pyrosetta', False),
+                r1_file=settings.get('r1_file', None),
+                r2_file=settings.get('r2_file', None),
+                n_cores=settings.get('n_cores'),
+                place_full_enumeration=settings.get('place_full_enumeration', False),
+                placement_chunk_size=settings.get('placement_chunk_size'),
+                placement_resume=settings.get('placement_resume', False),
+                placement_reinit_lab_every_n_chunks=settings.get('placement_reinit_lab_every_n_chunks', 1),
+                placement_force_gc=settings.get('placement_force_gc', True),
+                placement_cleanup_temp_each_chunk=settings.get('placement_cleanup_temp_each_chunk', True),
+                full_enum_reactant_chunk_size=settings.get('full_enum_reactant_chunk_size'),
+                skip_final_products_csv=settings.get('skip_final_products_csv', False)
             )
         except KeyError as e:
             logger.critical(f"Missing critical argument to run pipeline: {e}")
@@ -95,6 +224,7 @@ def assert_scaffold_placement(scaffold: str,
                               output_dir: str,
                               scaffold_place_num: int,
                               assert_intra_geom_flatness: bool = True,
+                              use_pyrosetta: bool = False,
                               ) -> Dict[Chem.Mol, str]:
     """
     Assert that the scaffold can be placed for any stereoisomers. If not, raise an error.
@@ -106,7 +236,8 @@ def assert_scaffold_placement(scaffold: str,
         raise MolError(smiles=scaffold)
     opts = StereoEnumerationOptions(unique=True)
     isomers = list(EnumerateStereoisomers(scaffold_mol, options=opts))
-    slipper_fitter = SlipperFitter(template_path, hits_path, hits_names, output_dir)
+    slipper_fitter = SlipperFitter(template_path, hits_path, hits_names, output_dir,
+                                    use_pyrosetta=use_pyrosetta)
     placements: Dict[Chem.Mol, str | None] = {}
     placement_dfs: List[pd.DataFrame] = []
     for i, isomer in enumerate(isomers):
@@ -146,14 +277,36 @@ def elaborate_from_cobbler_workshops(cobbler_workshops: List[CobblersWorkshop],
                                      template_path: str,
                                      hits_path: str,
                                      hits: List[str],
-                                     batch_num: int,
+                                     batch_num: Optional[int],
                                      csv_path: str,
                                      output_dir: str,
                                      scaffold_placements: Dict[Chem.Mol, str],
                                      additional_info=None,
-                                     substructure_check_products: bool = False,):
+                                     substructure_check_products: bool = False,
+                                     use_ts_rws: bool = False,
+                                     ts_rws_method: str = 'ts',
+                                     ts_rws_num_iterations: int = 1000,
+                                     ts_rws_num_warmup: int = 5,
+                                     ts_rws_score_metric: str = '∆G_bound',
+                                     ts_rws_score_function: str = 'min',
+                                     ts_config_dict: Optional[Dict] = None,
+                                     fragmenstein_expand_isomers: bool = False,
+                                     fragmenstein_use_interactions: bool = False,
+                                     fragmenstein_use_pyrosetta: bool = False,
+                                     n_cores: Optional[int] = None,
+                                     place_full_enumeration: bool = False,
+                                     placement_chunk_size: Optional[int] = None,
+                                     placement_resume: bool = False,
+                                     placement_reinit_lab_every_n_chunks: int = 1,
+                                     placement_force_gc: bool = True,
+                                     placement_cleanup_temp_each_chunk: bool = True,
+                                     full_enum_reactant_chunk_size: Optional[int] = None,
+                                     skip_final_products_csv: bool = False):
     """
     Does elaboration once the cobbler workshops are created.
+    
+    For single-step routes with TS/RWS enabled, uses iterative sampling instead of
+    generating all products at once.
     """
     if additional_info is None:
         additional_info = []
@@ -164,15 +317,97 @@ def elaborate_from_cobbler_workshops(cobbler_workshops: List[CobblersWorkshop],
             if final_library is None:
                 logger.warning(f"Could not get the final library for compound {workshop.scaffold}. Skipping...")
                 continue
-            slipper = Slipper(library=final_library, template=template_path, hits_path=hits_path, hits_names=hits,
-                              batch_num=batch_num, atoms_ids_expansion=None, additional_info=additional_info,
-                              scaffold_placements=scaffold_placements, substructure_check_products=substructure_check_products)
-            slipper.get_products()
-            slipper.place_products()
-            try:
-                slipper.write_products_to_structured_output()  # only write at the end after placement, to get correct route_uuid
-            finally:
-                slipper.clean_up_placements()
+            
+            # Check if we should use TS/RWS for single-step routes
+            use_ts_rws_for_this_workshop = False
+            if use_ts_rws and workshop.num_steps == 1:
+                logger.info(f"Using TS/RWS sampling for single-step route: {workshop.scaffold}")
+                try:
+                    from syndirella.sampling_methods.ts_rws.pipeline_integration import (
+                        run_ts_rws_pipeline_for_single_step,
+                        get_reaction_smarts_from_library
+                    )
+                    
+                    # Get reaction SMARTS
+                    reaction_smarts = get_reaction_smarts_from_library(final_library)
+                    if reaction_smarts is None:
+                        logger.warning("Could not extract reaction SMARTS. Falling back to normal pipeline.")
+                        raise ValueError("Could not extract reaction SMARTS")
+                    
+                    # Extract evaluator config and reagent_file_list from TS config dict if available
+                    evaluator_class_name = None
+                    evaluator_arg = None
+                    reagent_file_list = None
+                    if ts_config_dict:
+                        evaluator_class_name = ts_config_dict.get('evaluator_class_name')
+                        evaluator_arg = ts_config_dict.get('evaluator_arg')
+                        reagent_file_list = ts_config_dict.get('reagent_file_list')
+                        # Check if reagent_file_list is empty or None
+                        if reagent_file_list is not None and len(reagent_file_list) == 0:
+                            reagent_file_list = None
+                    
+                    # Run TS/RWS pipeline
+                    results_df = run_ts_rws_pipeline_for_single_step(
+                        library=final_library,
+                        reaction_smarts=reaction_smarts,
+                        scaffold=workshop.scaffold,
+                        template_path=template_path,
+                        hits_path=hits_path,
+                        hits_names=hits,
+                        output_dir=workshop.output_dir,
+                        route_uuid=workshop.route_uuid,
+                        atom_diff_min=workshop.atom_diff_min,
+                        atom_diff_max=workshop.atom_diff_max,
+                        method=ts_rws_method,
+                        num_iterations=ts_rws_num_iterations,
+                        num_warmup=ts_rws_num_warmup,
+                        scaffold_placements=scaffold_placements,
+                        score_metric=ts_rws_score_metric,
+                        score_function=ts_rws_score_function,
+                        evaluator_class_name=evaluator_class_name,
+                        evaluator_arg=evaluator_arg,
+                        reagent_file_list=reagent_file_list,
+                        ts_config_dict=ts_config_dict  # Pass config dict for RWS-specific parameters
+                    )
+                    
+                    logger.info(f"TS/RWS completed. Found {len(results_df)} evaluated products.")
+                    use_ts_rws_for_this_workshop = True
+                    
+                    # TODO: Convert TS/RWS results to structured output format
+                    # For now, results are saved in ts_rws_results.csv
+                    # We may want to create a Slipper-like object or convert the results
+                    # to match the expected structured output format
+                    
+                except Exception as e:
+                    tb = traceback.format_exc()
+                    logger.warning(f"TS/RWS pipeline failed: {e}. Falling back to normal pipeline.\n{tb}")
+                    # Fall through to normal pipeline
+            
+            # Normal pipeline (or fallback from TS/RWS)
+            if not use_ts_rws_for_this_workshop:
+                slipper = Slipper(library=final_library, template=template_path, hits_path=hits_path, hits_names=hits,
+                                  batch_num=batch_num, atoms_ids_expansion=None, additional_info=additional_info,
+                                  scaffold_placements=scaffold_placements,
+                                  substructure_check_products=substructure_check_products,
+                                  expand_isomers=fragmenstein_expand_isomers,
+                                  use_fragmenstein_interactions=fragmenstein_use_interactions,
+                                  use_pyrosetta=fragmenstein_use_pyrosetta,
+                                  n_cores=n_cores,
+                                  place_full_enumeration=place_full_enumeration,
+                                  placement_chunk_size=placement_chunk_size,
+                                  placement_resume=placement_resume,
+                                  placement_reinit_lab_every_n_chunks=placement_reinit_lab_every_n_chunks,
+                                  placement_force_gc=placement_force_gc,
+                                  placement_cleanup_temp_each_chunk=placement_cleanup_temp_each_chunk,
+                                  full_enum_reactant_chunk_size=full_enum_reactant_chunk_size,
+                                  skip_final_products_csv=skip_final_products_csv)
+                slipper.get_products()
+                slipper.place_products()
+                try:
+                    slipper.write_products_to_structured_output()  # only write at the end after placement, to get correct route_uuid
+                finally:
+                    slipper.clean_up_placements()
+                    
         except Exception as e:
             tb = traceback.format_exc()
             logger.critical(f"Error elaborating compound {workshop.scaffold}. {tb}")
@@ -182,11 +417,14 @@ def elaborate_from_cobbler_workshops(cobbler_workshops: List[CobblersWorkshop],
                                                          workshop=workshop if workshop is not None else None,
                                                          slipper=slipper if slipper is not None else None)
             continue
-        structure_outputs.structure_pipeline_outputs(csv_path=csv_path,
-                                                     output_dir=output_dir,
-                                                     workshop=workshop,
-                                                     slipper=slipper,
-                                                     error=None)
+        
+        # Only write structured output if we used normal pipeline (slipper exists)
+        if slipper is not None:
+            structure_outputs.structure_pipeline_outputs(csv_path=csv_path,
+                                                         output_dir=output_dir,
+                                                         workshop=workshop,
+                                                         slipper=slipper,
+                                                         error=None)
 
 
 def start_elaboration(product: str,
@@ -196,7 +434,8 @@ def start_elaboration(product: str,
                       output_dir: str,
                       scaffold_place_num: int,
                       scaffold_place: bool,
-                      assert_scaffold_intra_geom_flatness: bool = True,) -> Tuple[float, Dict[Chem.Mol, str | None] | Dict]:
+                      assert_scaffold_intra_geom_flatness: bool = True,
+                      use_pyrosetta: bool = False,) -> Tuple[float, Dict[Chem.Mol, str | None] | Dict]:
     """
     Start the elaboration process for a compound.
     """
@@ -212,6 +451,7 @@ def start_elaboration(product: str,
             output_dir=output_dir,
             scaffold_place_num=scaffold_place_num,
             assert_intra_geom_flatness=assert_scaffold_intra_geom_flatness,
+            use_pyrosetta=use_pyrosetta,
         )
     
     return start_time, scaffold_placements
@@ -224,7 +464,7 @@ def elaborate_compound_with_manual_routes(product: str,
                                           hits: List[str],
                                           template_path: str,
                                           hits_path: str,
-                                          batch_num: int,
+                                          batch_num: Optional[int],
                                           output_dir: str,
                                           csv_path: str,
                                           atom_diff_min: int,
@@ -239,7 +479,26 @@ def elaborate_compound_with_manual_routes(product: str,
                                           assert_scaffold_intra_geom_flatness: bool = True,
                                           additional_info=None,
                                           substructure_check_products: bool = False,
-                                          ):
+                                          use_ts_rws: bool = False,
+                                          ts_rws_method: str = 'ts',
+                                          ts_rws_num_iterations: int = 1000,
+                                          ts_rws_num_warmup: int = 5,
+                                          ts_rws_score_metric: str = '∆G_bound',
+                                          ts_rws_score_function: str = 'min',
+                                          r1_file: Optional[str] = None,
+                                          r2_file: Optional[str] = None,
+                                          fragmenstein_expand_isomers: bool = False,
+                                          fragmenstein_use_interactions: bool = False,
+                                          fragmenstein_use_pyrosetta: bool = False,
+                                          n_cores: Optional[int] = None,
+                                          place_full_enumeration: bool = False,
+                                          placement_chunk_size: Optional[int] = None,
+                                          placement_resume: bool = False,
+                                          placement_reinit_lab_every_n_chunks: int = 1,
+                                          placement_force_gc: bool = True,
+                                          placement_cleanup_temp_each_chunk: bool = True,
+                                          full_enum_reactant_chunk_size: Optional[int] = None,
+                                          skip_final_products_csv: bool = False):
     """
     Elaborate compound using manual routes.
     """
@@ -251,10 +510,44 @@ def elaborate_compound_with_manual_routes(product: str,
         output_dir=output_dir,
         scaffold_place_num=scaffold_place_num,
         scaffold_place=scaffold_place,
+        use_pyrosetta=fragmenstein_use_pyrosetta,
         assert_scaffold_intra_geom_flatness=assert_scaffold_intra_geom_flatness,
     )
     
     if not only_scaffold_place:
+        
+        # Load reagent files if specified (only for 1-step reactions)
+        reagent_dataframes = None
+        if (r1_file or r2_file) and num_steps == 1:
+            logger.warning("Reagent files specified. Loading reagent files. No validation is performed to ensure these reagents match the specified route. Please verify compatibility.")
+            
+            # Build reagent file list
+            reagent_file_list = []
+            if r1_file:
+                if not os.path.exists(r1_file):
+                    raise FileNotFoundError(f"Reagent file for reactant 1 not found: {r1_file}")
+                reagent_file_list.append(r1_file)
+            if r2_file:
+                if not os.path.exists(r2_file):
+                    raise FileNotFoundError(f"Reagent file for reactant 2 not found: {r2_file}")
+                reagent_file_list.append(r2_file)
+            
+            # Load reagent files using TS/RWS function
+            from syndirella.sampling_methods.ts_rws.ts_main import _load_reagents_from_files
+            reaction_name = reaction_names[0] if reaction_names else "Unknown"
+            result = _load_reagents_from_files(reagent_file_list, reaction_name)
+            
+            if result is None:
+                logger.warning("Failed to load reagent files. Falling back to database search.")
+            else:
+                reagent_dataframes, _ = result
+                if reagent_dataframes is None or len(reagent_dataframes) == 0:
+                    logger.warning("Reagent files loaded but empty. Falling back to database search.")
+                    reagent_dataframes = None
+                else:
+                    logger.info(f"Successfully loaded reagent files. Reactant sets: {sorted(reagent_dataframes.keys())}")
+        elif (r1_file or r2_file) and num_steps > 1:
+            raise ValueError(f"Reagent files can only be used with 1-step reactions. Found {num_steps} steps.")
 
         # Create manual route workshop
         workshop = CobblersWorkshop(
@@ -270,7 +563,8 @@ def elaborate_compound_with_manual_routes(product: str,
             retro_tool=retro_tool,
             id=fairy.generate_inchi_ID(product, isomeric=False),
             filter=False,
-            reference_db=reference_db
+            reference_db=reference_db,
+            reagent_dataframes=reagent_dataframes
         )
 
         cobbler_workshops = [workshop]
@@ -290,6 +584,25 @@ def elaborate_compound_with_manual_routes(product: str,
             output_dir=output_dir,
             scaffold_placements=scaffold_placements,
             substructure_check_products=substructure_check_products,
+            use_ts_rws=use_ts_rws,
+            ts_rws_method=ts_rws_method,
+            ts_rws_num_iterations=ts_rws_num_iterations,
+            ts_rws_num_warmup=ts_rws_num_warmup,
+            ts_rws_score_metric=ts_rws_score_metric,
+            ts_rws_score_function=ts_rws_score_function,
+            ts_config_dict=None,  # Manual routes don't use TS config dict
+            fragmenstein_expand_isomers=fragmenstein_expand_isomers,
+            fragmenstein_use_interactions=fragmenstein_use_interactions,
+            fragmenstein_use_pyrosetta=fragmenstein_use_pyrosetta,
+            n_cores=n_cores,
+            place_full_enumeration=place_full_enumeration,
+            placement_chunk_size=placement_chunk_size,
+            placement_resume=placement_resume,
+            placement_reinit_lab_every_n_chunks=placement_reinit_lab_every_n_chunks,
+            placement_force_gc=placement_force_gc,
+            placement_cleanup_temp_each_chunk=placement_cleanup_temp_each_chunk,
+            full_enum_reactant_chunk_size=full_enum_reactant_chunk_size,
+            skip_final_products_csv=skip_final_products_csv
         )
         
         end_time = time.time()
@@ -304,7 +617,7 @@ def elaborate_compound_full_auto(product: str,
                                  hits: List[str],
                                  template_path: str,
                                  hits_path: str,
-                                 batch_num: int,
+                                 batch_num: Optional[int],
                                  output_dir: str,
                                  csv_path: str,
                                  atom_diff_min: int,
@@ -317,7 +630,23 @@ def elaborate_compound_full_auto(product: str,
                                  db_search_tool: DatabaseSearchTool,
                                  assert_scaffold_intra_geom_flatness: bool = True,
                                  additional_info=None,
-                                 substructure_check_products: bool = False):
+                                 substructure_check_products: bool = False,
+                                 use_ts_rws: bool = False,
+                                 ts_rws_method: str = 'ts',
+                                 ts_rws_num_iterations: int = 1000,
+                                 ts_rws_num_warmup: int = 5,
+                                 ts_rws_score_metric: str = '∆G_bound',
+                                 ts_rws_score_function: str = 'min',
+                                 n_cores: Optional[int] = None,
+                                 place_full_enumeration: bool = False,
+                                 placement_chunk_size: Optional[int] = None,
+                                 placement_resume: bool = False,
+                                 placement_reinit_lab_every_n_chunks: int = 1,
+                                 placement_force_gc: bool = True,
+                                 placement_cleanup_temp_each_chunk: bool = True,
+                                 full_enum_reactant_chunk_size: Optional[int] = None,
+                                 skip_final_products_csv: bool = False,
+                                 fragmenstein_use_pyrosetta: bool = False):
     """
     Elaborate compound using full automatic retrosynthesis.
     """
@@ -330,6 +659,7 @@ def elaborate_compound_full_auto(product: str,
         scaffold_place_num=scaffold_place_num,
         scaffold_place=scaffold_place,
         assert_scaffold_intra_geom_flatness=assert_scaffold_intra_geom_flatness,
+        use_pyrosetta=fragmenstein_use_pyrosetta,
     )
     
     if only_scaffold_place:
@@ -363,6 +693,24 @@ def elaborate_compound_full_auto(product: str,
             output_dir=output_dir,
             scaffold_placements=scaffold_placements,
             substructure_check_products=substructure_check_products,
+            use_ts_rws=use_ts_rws,
+            ts_rws_method=ts_rws_method,
+            ts_rws_num_iterations=ts_rws_num_iterations,
+            ts_rws_num_warmup=ts_rws_num_warmup,
+            ts_rws_score_metric=ts_rws_score_metric,
+            ts_rws_score_function=ts_rws_score_function,
+            ts_config_dict=None,  # Auto routes don't use TS config dict
+            fragmenstein_expand_isomers=False,  # Auto routes don't use fragmenstein_expand_isomers
+            fragmenstein_use_interactions=False,  # Auto routes don't use fragmenstein_use_interactions
+            n_cores=n_cores,
+            place_full_enumeration=place_full_enumeration,
+            placement_chunk_size=placement_chunk_size,
+            placement_resume=placement_resume,
+            placement_reinit_lab_every_n_chunks=placement_reinit_lab_every_n_chunks,
+            placement_force_gc=placement_force_gc,
+            placement_cleanup_temp_each_chunk=placement_cleanup_temp_each_chunk,
+            full_enum_reactant_chunk_size=full_enum_reactant_chunk_size,
+            skip_final_products_csv=skip_final_products_csv
         )
         end_time = time.time()
         elapsed_time = end_time - start_time
@@ -412,7 +760,27 @@ def process_row(row: pd.Series, config: PipelineConfig):
                 db_search_tool=config.db_search_tool,
                 reference_db=config.reference_db,
                 assert_scaffold_intra_geom_flatness=config.assert_scaffold_intra_geom_flatness,
-                substructure_check_products= config.substructure_check_products
+                substructure_check_products= config.substructure_check_products,
+                use_ts_rws=config.use_ts_rws,
+                ts_rws_method=config.ts_rws_method,
+                ts_rws_num_iterations=config.ts_rws_num_iterations,
+                ts_rws_num_warmup=config.ts_rws_num_warmup,
+                ts_rws_score_metric=config.ts_rws_score_metric,
+                ts_rws_score_function=config.ts_rws_score_function,
+                r1_file=config.r1_file,
+                r2_file=config.r2_file,
+                fragmenstein_expand_isomers=config.fragmenstein_expand_isomers,
+                fragmenstein_use_interactions=config.fragmenstein_use_interactions,
+                fragmenstein_use_pyrosetta=config.fragmenstein_use_pyrosetta,
+                n_cores=config.n_cores,
+                place_full_enumeration=config.place_full_enumeration,
+                placement_chunk_size=config.placement_chunk_size,
+                placement_resume=config.placement_resume,
+                placement_reinit_lab_every_n_chunks=config.placement_reinit_lab_every_n_chunks,
+                placement_force_gc=config.placement_force_gc,
+                placement_cleanup_temp_each_chunk=config.placement_cleanup_temp_each_chunk,
+                full_enum_reactant_chunk_size=config.full_enum_reactant_chunk_size,
+                skip_final_products_csv=config.skip_final_products_csv
             )
         else:
             elaborate_compound_full_auto(
@@ -433,7 +801,23 @@ def process_row(row: pd.Series, config: PipelineConfig):
                 retro_tool=config.retro_tool,
                 db_search_tool=config.db_search_tool,
                 assert_scaffold_intra_geom_flatness=config.assert_scaffold_intra_geom_flatness,
-                substructure_check_products=config.substructure_check_products
+                substructure_check_products=config.substructure_check_products,
+                use_ts_rws=config.use_ts_rws,
+                ts_rws_method=config.ts_rws_method,
+                ts_rws_num_iterations=config.ts_rws_num_iterations,
+                ts_rws_num_warmup=config.ts_rws_num_warmup,
+                ts_rws_score_metric=config.ts_rws_score_metric,
+                ts_rws_score_function=config.ts_rws_score_function,
+                n_cores=config.n_cores,
+                place_full_enumeration=config.place_full_enumeration,
+                placement_chunk_size=config.placement_chunk_size,
+                placement_resume=config.placement_resume,
+                placement_reinit_lab_every_n_chunks=config.placement_reinit_lab_every_n_chunks,
+                placement_force_gc=config.placement_force_gc,
+                placement_cleanup_temp_each_chunk=config.placement_cleanup_temp_each_chunk,
+                full_enum_reactant_chunk_size=config.full_enum_reactant_chunk_size,
+                skip_final_products_csv=config.skip_final_products_csv,
+                fragmenstein_use_pyrosetta=config.fragmenstein_use_pyrosetta,
             )
     except Exception as e:
         tb = traceback.format_exc()
@@ -470,6 +854,13 @@ def run_pipeline(settings: Dict):
     
     if config.elab_single_reactant:
         logger.info("'--elab_single_reactant' set. Only elaborating a single reactant per elaboration series.")
+    
+    if config.use_ts_rws:
+        logger.info(f"TS/RWS mode enabled: method={config.ts_rws_method}, iterations={config.ts_rws_num_iterations}, "
+                   f"score_metric={config.ts_rws_score_metric}, score_function={config.ts_rws_score_function}")
+        if config.ts_config_dict:
+            logger.info(f"TS configuration loaded from file with {len(config.ts_config_dict)} settings")
+        logger.info("TS/RWS will be used for single-step routes only.")
 
     # Validate inputs
     check_inputs.check_pipeline_inputs(
