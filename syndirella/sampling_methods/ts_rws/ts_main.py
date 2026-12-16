@@ -599,7 +599,7 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
     Returns:
         List of lists of result dictionaries, one list per warmup iteration
     """
-    from syndirella.sampling_methods.ts_rws.ts_runner import create_minimal_library
+    from syndirella.sampling_methods.ts_rws.minimal_library import create_minimal_library
     import random
     
     # Use a separate random number generator for warmup to ensure truly random combinations
@@ -897,7 +897,7 @@ def _run_ts_iteration(iteration: int,
     """
     import gc
     # Import here to avoid circular import
-    from syndirella.sampling_methods.ts_rws.ts_runner import create_minimal_library
+    from syndirella.sampling_methods.ts_rws.minimal_library import create_minimal_library
     
     iteration_results = []
     

@@ -173,15 +173,6 @@ def config_parser(syndirella_base_path: str):
                         choices=['jaccard', 'cosine'],
                         help="Similarity metric for finding parent reaction.")
     
-    run_ts_parser = subparsers.add_parser('run-ts',
-                                         help='Run standalone Thompson Sampling iterations',
-                                         description='Run TS sampling iterations independently using a TS config file. Input CSV must contain exactly one row.')
-    run_ts_parser.add_argument('--ts_config', type=str, required=True, help="Path to TS configuration JSON file.")
-    run_ts_parser.add_argument('-i', '--input', type=str, required=True, help="Input CSV file path (must contain exactly one row).")
-    run_ts_parser.add_argument('-t', '--templates', type=str, required=True, help="Absolute path to directory containing template PDB file(s).")
-    run_ts_parser.add_argument('--hits_path', type=str, required=True, help="Absolute path to hits SDF file for placements.")
-    run_ts_parser.add_argument('-o', '--output', type=str, required=True, help="Output directory for TS results.")
-    
     run_tabular_ts_parser = subparsers.add_parser(
         'run-tabular-ts',
         help='Run standalone tabular Thompson Sampling iterations (lookup-only)',
@@ -290,55 +281,6 @@ def run_justretroquery(settings: Dict[str, Any], justretroquery):
     logging.info('Running justretroquery...')
     justretroquery.run_justretroquery(settings)
     logging.info('Justretroquery execution completed successfully.')
-
-
-def run_ts_command(settings: Dict[str, Any]):
-    """Run the standalone TS command."""
-    from syndirella.utils import check_inputs
-    from syndirella.sampling_methods.ts_rws.ts_runner import run_ts_standalone
-    import json
-    
-    # Validate CSV has exactly one row
-    row = check_inputs.check_single_row_csv(settings['input'])
-    
-    # Extract scaffold from smiles column
-    scaffold_smiles = row['smiles']
-    
-    # Extract hits using existing function
-    hits_names = check_inputs.get_exact_hit_names(row, settings['hits_path'])
-    
-    # Get template path using existing function
-    template_name = row.get('template', None)
-    if not template_name:
-        logging.error("CSV must contain 'template' column.")
-        raise ValueError("CSV must contain 'template' column.")
-    template_path = check_inputs.get_template_path(settings['templates'], template_name)
-    check_inputs.check_apo_template(template_path)
-    
-    # Load TS config
-    ts_config_path = settings['ts_config']
-    if not os.path.exists(ts_config_path):
-        logging.error(f"TS config file not found: {ts_config_path}")
-        raise FileNotFoundError(f"TS config file not found: {ts_config_path}")
-    
-    with open(ts_config_path, 'r') as f:
-        ts_config = json.load(f)
-    
-    # Validate it's a TS config (has num_ts_iterations, not max_products_to_evaluate)
-    if 'max_products_to_evaluate' in ts_config and 'num_ts_iterations' not in ts_config:
-        logging.error("Config file has 'max_products_to_evaluate' and no 'num_ts_iterations', so it is not a tabular-TS config. Use 'run-surrogate-al' instead.")
-        raise ValueError("Config file is not a tabular-TS config")
-    
-    # Run TS standalone
-    run_ts_standalone(
-        scaffold_smiles=scaffold_smiles,
-        hits_names=hits_names,
-        template_path=template_path,
-        hits_path=settings['hits_path'],
-        output_dir=settings['output'],
-        ts_config=ts_config,
-        input_csv_row=row  # Pass the CSV row to extract base reactants
-    )
 
 
 def run_size_baseline_command(settings: Dict[str, Any]) -> None:
@@ -467,16 +409,6 @@ def main():
             logging.error(f"An error occurred while adding reaction: {tb}")
             sys.exit(1)
     
-    elif args.command == 'run-ts':
-        settings = vars(args)
-        try:
-            run_ts_command(settings)
-            logging.info('TS command execution completed successfully.')
-            sys.exit(0)
-        except Exception as e:
-            tb = traceback.format_exc()
-            logging.error(f"An error occurred during TS command execution: {tb}")
-            sys.exit(1)
     elif args.command == 'run-tabular-ts':
         settings = vars(args)
         try:
