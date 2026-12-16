@@ -85,8 +85,17 @@ def build_placement_evaluator_arg(cfg: Dict[str, Any], *, template_path: str,
         "route_uuid": route_uuid,
         "atom_diff_min": atom_diff_min,
         "atom_diff_max": atom_diff_max,
-        "pose_evaluator_class_name": cfg.get("pose_evaluator_class_name", "CombinedScoreEvaluator"),
-        "pose_evaluator_arg": cfg.get("pose_evaluator_arg", {}),
+        # CombinedScoreEvaluator scores interactions, which it reads from a HIPPO
+        # database. Without a db_path it returns NaN for every pose -- silently,
+        # so a whole run scores nothing and still reports success. A fresh target
+        # has no such database, so the default scores what Fragmenstein already
+        # produced: ligand efficiency, ddG and RMSD, all of which come straight
+        # off the placement row. Pass pose_evaluator_class_name to override, and
+        # pose_evaluator_arg.db_path to score interactions instead.
+        "pose_evaluator_class_name": cfg.get("pose_evaluator_class_name", "WeightedSumEvaluator"),
+        "pose_evaluator_arg": cfg.get(
+            "pose_evaluator_arg", {"interaction_mode": "ligand_efficiency"}
+        ),
         "n_cores": cfg.get("n_cores"),
         "placement_chunk_size": cfg.get("placement_chunk_size"),
         "evaluation_batch_size": cfg.get("evaluation_batch_size", 200),

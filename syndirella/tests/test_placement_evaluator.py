@@ -211,3 +211,71 @@ class TestPlacementEvaluatorGuards(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDefaultPoseEvaluatorScoresWithoutADatabase(unittest.TestCase):
+    """
+    The default pose evaluator must score with no HIPPO database.
+
+    CombinedScoreEvaluator, the previous default, scores interactions read from
+    a HIPPO db. Without a db_path it returns NaN for every pose and says so only
+    at debug level, so a from-scratch run placed 890 poses, scored none of them,
+    trained nothing, and still exited 0.
+    """
+
+    def test_weighted_sum_scores_from_fragmenstein_fields_alone(self):
+        from syndirella.sampling_methods.evaluators import WeightedSumEvaluator
+
+        ev = WeightedSumEvaluator({"interaction_mode": "ligand_efficiency"})
+        score = ev.evaluate(
+            None, smiles="CCO", iteration=0, ddG=-5.2, rmsd=1.1, LE=0.35,
+            n_heavy_atoms=24,
+        )
+        self.assertIsNotNone(score)
+        self.assertFalse(pd.isna(score), "the default evaluator returned NaN")
+
+    def test_the_configured_default_is_the_one_that_works(self):
+        """Guards the default itself, not just the class."""
+        from syndirella.sampling_methods.ts.pipeline_integration import (
+            build_placement_evaluator_arg,
+        )
+
+        arg = build_placement_evaluator_arg(
+            {},
+            template_path="/tmp/t.pdb",
+            hits_path="/tmp/h.sdf",
+            hits_names=[],
+            scaffold="CCO",
+            reaction_smarts="[C:1]>>[C:1]",
+            reaction_name="rxn",
+            output_dir="/tmp/out",
+            route_uuid="uuid",
+            atom_diff_min=0,
+            atom_diff_max=10,
+        )
+        self.assertEqual(arg["pose_evaluator_class_name"], "WeightedSumEvaluator")
+        self.assertEqual(
+            arg["pose_evaluator_arg"].get("interaction_mode"), "ligand_efficiency"
+        )
+
+    def test_an_explicit_pose_evaluator_still_wins(self):
+        from syndirella.sampling_methods.ts.pipeline_integration import (
+            build_placement_evaluator_arg,
+        )
+
+        arg = build_placement_evaluator_arg(
+            {"pose_evaluator_class_name": "CombinedScoreEvaluator",
+             "pose_evaluator_arg": {"db_path": "/x.sqlite"}},
+            template_path="/tmp/t.pdb",
+            hits_path="/tmp/h.sdf",
+            hits_names=[],
+            scaffold="CCO",
+            reaction_smarts="[C:1]>>[C:1]",
+            reaction_name="rxn",
+            output_dir="/tmp/out",
+            route_uuid="uuid",
+            atom_diff_min=0,
+            atom_diff_max=10,
+        )
+        self.assertEqual(arg["pose_evaluator_class_name"], "CombinedScoreEvaluator")
+        self.assertEqual(arg["pose_evaluator_arg"], {"db_path": "/x.sqlite"})
