@@ -2108,3 +2108,164 @@ class SoftThresholdEvaluator(Evaluator):
             run_id_pattern=run_id_pattern,
             dry_run=dry_run
         )
+
+
+class PlacementEvaluator(Evaluator):
+    """
+    Scores reactant combinations by actually placing their products.
+
+    Every other evaluator here consumes scores that already exist, which is why
+    surrogate AL could only ever replay a precomputed table -- the one artefact
+    the method exists to avoid needing. This evaluator closes that gap: given a
+    scaffold, a template and a hits SDF it enumerates each reactant
+    combination's products, places them with Fragmenstein, and scores the poses.
+
+    It is a wrapper, not a scorer. Pose scoring is delegated to an inner
+    evaluator named by `pose_evaluator_class_name`, because the pose-scoring
+    evaluators take `evaluate(pose_path, smiles=..., ddG=..., rmsd=..., ...)`
+    while the surrogate loop asks for a score per (r1, r2, series_id).
+
+    Scoring happens in evaluate_batch: a batch of products is placed in one
+    parallel Fragmenstein call. Scoring one product at a time works but forfeits
+    the parallelism that makes the method affordable, so prefer the batch path.
+    """
+
+    lookup_only = False
+
+    def __init__(self, input_dict: Dict[str, Any]):
+        self.num_evaluations = 0
+        self._batch_counter = 0
+        self._fitter = None
+
+        required = ("template_path", "hits_path", "scaffold", "reaction_smarts", "output_dir")
+        missing = [k for k in required if not input_dict.get(k)]
+        if missing:
+            raise ValueError(
+                f"PlacementEvaluator requires {', '.join(missing)}. It places molecules, "
+                "so it needs a scaffold, a protein template and the hits to place against."
+            )
+
+        self.template_path = input_dict["template_path"]
+        self.hits_path = input_dict["hits_path"]
+        self.hits_names = list(input_dict.get("hits_names") or [])
+        self.scaffold = input_dict["scaffold"]
+        self.reaction_smarts = input_dict["reaction_smarts"]
+        self.reaction_name = input_dict.get("reaction_name", "")
+        self.output_dir = input_dict["output_dir"]
+        self.route_uuid = input_dict.get("route_uuid", "")
+        self.atom_diff_min = int(input_dict.get("atom_diff_min", 0))
+        self.atom_diff_max = int(input_dict.get("atom_diff_max", 10))
+        self.base_reactant_mols = input_dict.get("base_reactant_mols") or {}
+        self.scaffold_placements = input_dict.get("scaffold_placements")
+
+        self.n_cores = input_dict.get("n_cores")
+        self.placement_chunk_size = input_dict.get("placement_chunk_size")
+        self.evaluation_batch_size = int(input_dict.get("evaluation_batch_size", 200))
+        self.expand_isomers = bool(input_dict.get("fragmenstein_expand_isomers", False))
+        self.use_fragmenstein_interactions = bool(
+            input_dict.get("fragmenstein_use_interactions", False)
+        )
+        self.use_pyrosetta = bool(input_dict.get("fragmenstein_use_pyrosetta", False))
+
+        # How a pair's several products collapse to one score. "max" suits an
+        # acquisition target the surrogate maximises; use "min" for a raw ddG.
+        self.aggregate = input_dict.get("aggregate", "max")
+
+        self.pose_evaluator = self._build_pose_evaluator(input_dict)
+
+    def _build_pose_evaluator(self, input_dict: Dict[str, Any]):
+        """Instantiate the inner evaluator that scores a placed pose."""
+        class_name = input_dict.get("pose_evaluator_class_name")
+        if not class_name:
+            raise ValueError(
+                "PlacementEvaluator requires pose_evaluator_class_name -- the evaluator "
+                "that turns a placed pose into a score, for example CombinedScoreEvaluator."
+            )
+        if class_name == type(self).__name__:
+            raise ValueError("pose_evaluator_class_name cannot be PlacementEvaluator itself.")
+        evaluator_class = globals().get(class_name)
+        if evaluator_class is None:
+            raise ValueError(
+                f"Unknown pose_evaluator_class_name {class_name!r}. It must name a class in "
+                "syndirella.sampling_methods.evaluators."
+            )
+        return evaluator_class(input_dict.get("pose_evaluator_arg", {}))
+
+    @property
+    def fitter(self):
+        """The SlipperFitter, built on first use and reused across batches."""
+        if self._fitter is None:
+            from syndirella.slipper.SlipperFitter import SlipperFitter
+
+            fitter = SlipperFitter(
+                template_path=self.template_path,
+                hits_path=self.hits_path,
+                hits_names=self.hits_names,
+                output_dir=self.output_dir,
+                route_uuid=self.route_uuid,
+                scaffold_placements=self.scaffold_placements,
+                skip_pose_filtering=True,  # sampling scores every pose; it does not filter
+                expand_isomers=self.expand_isomers,
+                use_fragmenstein_interactions=self.use_fragmenstein_interactions,
+                use_pyrosetta=self.use_pyrosetta,
+            )
+            fitter.atom_diff_min = self.atom_diff_min
+            fitter.atom_diff_max = self.atom_diff_max
+            fitter.batch_num = 10000  # place every product in the batch
+            if self.n_cores is not None:
+                fitter.n_cores = self.n_cores
+            if self.placement_chunk_size is not None:
+                # Reuses SlipperFitter's chunked path, which already handles lab
+                # re-initialisation, forced GC and per-chunk temp cleanup.
+                fitter.placement_chunk_size = self.placement_chunk_size
+            self._fitter = fitter
+        return self._fitter
+
+    def evaluate_batch(self, items: List[Tuple[str, str, str]]) -> List[float]:
+        """Place and score a batch of (r1_smiles, r2_smiles, series_id) triples."""
+        from syndirella.sampling_methods.placement import place_and_score_pairs
+
+        if not items:
+            return []
+
+        tag = f"sampling-batch-{self._batch_counter}"
+        self._batch_counter += 1
+
+        results = place_and_score_pairs(
+            [(r1, r2) for r1, r2, _ in items],
+            reaction_smarts=self.reaction_smarts,
+            scaffold=self.scaffold,
+            output_dir=self.output_dir,
+            route_uuid=self.route_uuid,
+            atom_diff_min=self.atom_diff_min,
+            atom_diff_max=self.atom_diff_max,
+            reaction_name=self.reaction_name,
+            base_reactant_mols=self.base_reactant_mols,
+            fitter=self.fitter,
+            pose_evaluator=self.pose_evaluator,
+            evaluation_batch_size=self.evaluation_batch_size,
+            aggregate=self.aggregate,
+            tag=tag,
+        )
+
+        self.num_evaluations += len(items)
+        # Pairs missing from the result failed to enumerate, place or score. NaN
+        # says "no observation", which the surrogate loop already handles; zero
+        # would be a claim that the compound scored badly.
+        return [results.get(idx, float("nan")) for idx in range(len(items))]
+
+    def evaluate(self, input_data=None, r1_smiles: str = None, r2_smiles: str = None,
+                 series_id: str = None, **kwargs) -> float:
+        """
+        Score a single reactant combination.
+
+        Present for interface compatibility. Placement parallelises across a
+        batch, so a loop over this is far slower than one evaluate_batch call.
+        """
+        if r1_smiles is None or r2_smiles is None:
+            raise ValueError("PlacementEvaluator.evaluate needs r1_smiles and r2_smiles.")
+        return self.evaluate_batch([(r1_smiles, r2_smiles, series_id)])[0]
+
+    @property
+    def counter(self) -> int:
+        return self.num_evaluations
