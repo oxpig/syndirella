@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TS/RWS module for Thompson Sampling and Roulette Wheel Selection reagent selection.
+Thompson Sampling reagent selection, and the reagent and acquisition
+infrastructure shared with surrogate active learning.
 """
 
 from syndirella.sampling_methods.ts_rws.ts_tabular_reagent import TabularTSReagent

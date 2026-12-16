@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from syndirella.sampling_methods.ts_rws.rws_sampling import compute_cooling_gamma, compute_roulette_probabilities
+from syndirella.sampling_methods.ts_rws.acquisition import compute_cooling_gamma, compute_roulette_probabilities
 
 
 def _entropy(probs: np.ndarray) -> float:

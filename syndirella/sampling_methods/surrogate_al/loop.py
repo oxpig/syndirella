@@ -28,11 +28,11 @@ from syndirella.sampling_methods.surrogate_al.model import (
     RFSurrogate,
     validate_ffnn_mve_config,
 )
-from syndirella.sampling_methods.ts_rws.rws_sampling import (
+from syndirella.sampling_methods.ts_rws.acquisition import (
     compute_cooling_gamma,
     compute_roulette_probabilities,
 )
-from syndirella.sampling_methods.ts_rws.rws_utils import create_reagents, create_reagents_from_list
+from syndirella.sampling_methods.ts_rws.reagent_utils import create_reagents, create_reagents_from_list
 
 logger = logging.getLogger(__name__)
 
