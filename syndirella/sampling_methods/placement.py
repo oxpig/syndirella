@@ -156,15 +156,40 @@ def enumerate_products_for_pairs(
     return pd.concat(frames, ignore_index=True)
 
 
-def resolve_pose_path(row) -> Optional[str]:
+def pose_path_for(name: str, placement_output_dir: str) -> str:
+    """
+    Where Fragmenstein writes the minimised pose for a placed product.
+
+    Placements land in `<output_dir>/output/<name>/<name>.minimised.mol`, one
+    directory per product, named by the placements frame's `name` column.
+    """
+    return os.path.join(
+        placement_output_dir, "output", str(name), f"{name}.minimised.mol"
+    )
+
+
+def resolve_pose_path(row, placement_output_dir: Optional[str] = None) -> Optional[str]:
     """
     Return the row's pose file if it exists and is readable, else None.
 
-    A placement row can carry no path at all, NaN, a non-path object, a path to
-    a file Fragmenstein never wrote, or one we cannot read. All of those mean
-    the same thing to a caller: there is no pose here to score.
+    The frame returned by SlipperFitter.fit_products carries no pose-path
+    column -- it holds name, smiles, the energies, comRMSD, LE and the flags,
+    and nothing else -- so the path is derived from `name` and the directory
+    the fitter placed into. `path_to_mol` is still honoured when a caller
+    supplies one.
+
+    A row can carry no path at all, NaN, a non-path object, a path to a file
+    Fragmenstein never wrote, or one we cannot read. All of those mean the same
+    thing to a caller: there is no pose here to score.
     """
     pose_path = row.get("path_to_mol")
+    if (
+        (pose_path is None or (isinstance(pose_path, float) and np.isnan(pose_path)))
+        and placement_output_dir
+        and row.get("name") is not None
+        and not (isinstance(row.get("name"), float) and np.isnan(row.get("name")))
+    ):
+        pose_path = pose_path_for(row.get("name"), placement_output_dir)
     if pose_path is None or (isinstance(pose_path, float) and np.isnan(pose_path)):
         return None
     if not isinstance(pose_path, (str, os.PathLike)):
@@ -304,6 +329,7 @@ def score_placements(
     pose_evaluator,
     *,
     evaluation_batch_size: int = 200,
+    placement_output_dir: Optional[str] = None,
 ) -> List[Tuple[int, float]]:
     """
     Score placed poses, in batches, returning (pair_idx, score) for each pose.
@@ -313,6 +339,7 @@ def score_placements(
     evidence, not evidence of a bad compound.
     """
     scored: List[Tuple[int, float]] = []
+    n_missing = 0
     total = len(placements_df)
     if total == 0:
         return scored
@@ -332,8 +359,9 @@ def score_placements(
         )
 
         for _, row in batch_df.iterrows():
-            pose_path = resolve_pose_path(row)
+            pose_path = resolve_pose_path(row, placement_output_dir)
             if pose_path is None:
+                n_missing += 1
                 continue
             try:
                 score = evaluate_pose(
@@ -350,6 +378,13 @@ def score_placements(
                 continue
             scored.append((int(row.get("_pair_idx", 0)), float(score)))
 
+    if n_missing:
+        logger.warning(
+            "No readable pose for %d of %d placements%s.",
+            n_missing, total,
+            f" under {placement_output_dir}" if placement_output_dir else
+            " (no placement output directory was given, so paths could not be derived)",
+        )
     return scored
 
 
@@ -440,7 +475,10 @@ def place_and_score_pairs(
         placements_df["_pair_idx"] = placements_df["_pair_idx"].astype(int)
 
     scored = score_placements(
-        placements_df, pose_evaluator, evaluation_batch_size=evaluation_batch_size
+        placements_df,
+        pose_evaluator,
+        evaluation_batch_size=evaluation_batch_size,
+        placement_output_dir=batch_output_dir,
     )
 
     by_pair: Dict[int, List[float]] = {}

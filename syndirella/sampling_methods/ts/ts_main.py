@@ -711,7 +711,7 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
         logger.info(f"Evaluating batch {batch_idx + 1}/{num_batches} (poses {start_idx + 1}-{end_idx} of {total_placements})...")
         
         for idx, row in batch_df.iterrows():
-            pose_path = placement.resolve_pose_path(row)
+            pose_path = placement.resolve_pose_path(row, warmup_output_dir)
             if pose_path is None:
                 continue
             try:
@@ -856,7 +856,7 @@ def _run_ts_iteration(iteration: int,
 
         # Evaluate products
         for idx, row in placements_df.iterrows():
-            pose_path = placement.resolve_pose_path(row)
+            pose_path = placement.resolve_pose_path(row, iteration_output_dir)
             if pose_path is None:
                 continue
 

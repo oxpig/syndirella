@@ -196,6 +196,33 @@ def _run_surrogate_al_for_single_step(
     # time, which is the sequential behaviour the batching exists to avoid --
     # the difference between the paper's 19.5 hours and 8.9 days.
     n_batches = int(cfg.get("n_batches", 10))
+
+    # Matrix warmup touches every reagent `num_warmup_trials` times, so it costs
+    # about (n_r1 + n_r2) * trials evaluations. On a lopsided reactant space that
+    # can exceed the whole budget -- 35 x 2278 reagents at 3 trials is ~6,900
+    # against a 5% budget of 3,986 -- and then warmup consumes everything, the
+    # surrogate never trains, and the run still reports success. Size warmup to
+    # leave most of the budget for actual acquisition.
+    n_reagents = sum(len(side) for side in reagent_lists)
+    warmup_trials = cfg.get("num_warmup_trials")
+    if warmup_trials is None:
+        affordable = int(budget) // max(1, 3 * n_reagents)
+        warmup_trials = max(1, min(3, affordable))
+        if affordable < 1:
+            logger.warning(
+                "A budget of %d evaluations is small for %d reagents: even one "
+                "warmup trial each costs about %d, leaving little or nothing for "
+                "the surrogate to learn from. Raise --budget (or cut the reactant "
+                "space) for the active-learning rounds to do anything.",
+                int(budget), n_reagents, n_reagents,
+            )
+        elif warmup_trials < 3:
+            logger.info(
+                "Using %d warmup trial(s) per reagent rather than 3, so warmup "
+                "does not consume the %d-evaluation budget.",
+                warmup_trials, int(budget),
+            )
+    warmup_trials = int(warmup_trials)
     run_config = {
         "sampling_method": "surrogate_al",
         "surrogate_model": cfg.get("surrogate_model", "ffnn_mve"),
@@ -203,7 +230,7 @@ def _run_surrogate_al_for_single_step(
         "featurization": cfg.get("featurization", "morgan_ohe_series"),
         "epsilon": float(cfg.get("epsilon", 0.05)),
         "training_mode": cfg.get("training_mode", "independent"),
-        "num_warmup_trials": int(cfg.get("num_warmup_trials", 3)),
+        "num_warmup_trials": warmup_trials,
         "n_batches": n_batches,
         "batch_size": int(cfg.get("batch_size", max(1, budget // n_batches))),
         "max_products_to_evaluate": int(budget),

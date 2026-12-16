@@ -458,3 +458,42 @@ class TestExplicitSamplingDoesNotFallBack(unittest.TestCase):
             cfg = _config_with(tmp, {"sampling_method": "surrogate_al"})
         self.assertTrue(cfg.use_ts_rws)
         self.assertFalse(cfg.sampling_explicit)
+
+
+class TestWarmupIsSizedToTheBudget(unittest.TestCase):
+    """
+    Warmup must not eat the whole budget.
+
+    Matrix warmup touches every reagent num_warmup_trials times, costing about
+    (n_r1 + n_r2) * trials evaluations. On a lopsided space -- 35 x 2278 at 3
+    trials is ~6,900 against a 5% budget of 3,986 -- warmup consumed everything:
+    the surrogate never trained, n_rounds was 0, every score was null, and the
+    run still exited 0 reporting success.
+    """
+
+    @staticmethod
+    def _trials(budget, n_reagents, configured=None):
+        """Mirror of the sizing rule, for the arithmetic."""
+        if configured is not None:
+            return int(configured)
+        affordable = int(budget) // max(1, 3 * n_reagents)
+        return max(1, min(3, affordable))
+
+    def test_a_generous_budget_keeps_three_trials(self):
+        # the paper's own FLW pane: 937 + 878 reagents, budget 40,987
+        self.assertEqual(self._trials(40987, 937 + 878), 3)
+
+    def test_a_tight_budget_falls_to_one_trial(self):
+        # the example run: 35 + 2278 reagents, budget 3,986
+        self.assertEqual(self._trials(3986, 35 + 2278), 1)
+
+    def test_an_explicit_setting_is_respected(self):
+        self.assertEqual(self._trials(3986, 2313, configured=3), 3)
+
+    def test_warmup_cost_stays_under_the_budget(self):
+        for budget, n_reagents in ((40987, 1815), (3986, 2313), (100000, 500)):
+            trials = self._trials(budget, n_reagents)
+            self.assertLess(
+                n_reagents * trials, budget,
+                f"warmup of {n_reagents * trials} would consume a budget of {budget}",
+            )

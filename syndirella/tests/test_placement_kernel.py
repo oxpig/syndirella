@@ -316,3 +316,69 @@ class TestEnumerateProductsTagging(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPosePathDerivation(unittest.TestCase):
+    """
+    The placements frame has no pose-path column, so it must be derived.
+
+    SlipperFitter.fit_products returns name, smiles, the energies, comRMSD, LE
+    and the flags -- and nothing pointing at the pose on disk. Both sampling
+    methods read a `path_to_mol` key that no part of the library ever writes, so
+    every placed pose was skipped and nothing was ever scored: a from-scratch
+    run placed products for 21 minutes and reported "Scored 0 of 1708".
+    """
+
+    def _layout(self, tmp, name):
+        """Write a pose where Fragmenstein puts it."""
+        d = os.path.join(tmp, "output", name)
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, f"{name}.minimised.mol")
+        with open(path, "w") as fh:
+            fh.write("pose")
+        return path
+
+    def test_path_is_built_from_name_and_output_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = self._layout(tmp, "PROD-batch-7")
+            row = pd.Series({"name": "PROD-batch-7"})
+            self.assertEqual(placement.resolve_pose_path(row, tmp), expected)
+
+    def test_pose_path_for_matches_the_real_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = self._layout(tmp, "X-1")
+            self.assertEqual(placement.pose_path_for("X-1", tmp), expected)
+
+    def test_without_a_directory_nothing_resolves(self):
+        """The old behaviour, which is why nothing was scored."""
+        self.assertIsNone(placement.resolve_pose_path(pd.Series({"name": "PROD-1"})))
+
+    def test_an_explicit_path_still_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            explicit = os.path.join(tmp, "elsewhere.mol")
+            with open(explicit, "w") as fh:
+                fh.write("pose")
+            self._layout(tmp, "PROD-1")
+            row = pd.Series({"name": "PROD-1", "path_to_mol": explicit})
+            self.assertEqual(placement.resolve_pose_path(row, tmp), explicit)
+
+    def test_a_name_with_no_pose_on_disk_resolves_to_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row = pd.Series({"name": "never-placed"})
+            self.assertIsNone(placement.resolve_pose_path(row, tmp))
+
+    def test_score_placements_finds_poses_by_name(self):
+        """End to end through the scorer, which is where it mattered."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("P-0", "P-1"):
+                self._layout(tmp, name)
+            df = pd.DataFrame(
+                {"name": ["P-0", "P-1"], "smiles": ["CCO", "CCN"], "_pair_idx": [0, 1]}
+            )
+            ev = RecordingEvaluator(score=2.5)
+            out = placement.score_placements(df, ev, placement_output_dir=tmp)
+        self.assertEqual(out, [(0, 2.5), (1, 2.5)])
+
+    def test_score_placements_without_a_directory_scores_nothing(self):
+        df = pd.DataFrame({"name": ["P-0"], "smiles": ["CCO"], "_pair_idx": [0]})
+        self.assertEqual(placement.score_placements(df, RecordingEvaluator()), [])
