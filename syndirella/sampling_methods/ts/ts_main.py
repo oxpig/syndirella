@@ -16,7 +16,7 @@ from datetime import datetime
 from rdkit import Chem
 
 import syndirella.utils.fairy as fairy
-from syndirella.slipper.slipper_synthesizer.SlipperSynthesizer import SlipperSynthesizer
+from syndirella.sampling_methods import placement
 
 logger = logging.getLogger(__name__)
 
@@ -599,9 +599,6 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
     Returns:
         List of lists of result dictionaries, one list per warmup iteration
     """
-    from syndirella.sampling_methods.ts.minimal_library import create_minimal_library
-    import random
-    
     # Use a separate random number generator for warmup to ensure truly random combinations
     # This avoids being affected by any global random seed set for reproducibility
     warmup_rng = np.random.default_rng()  # Uses system entropy, not global seed
@@ -635,81 +632,42 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
                 warmup_iteration += 1
     
     logger.info(f"Generated {len(all_warmup_combinations)} warmup combinations. Generating products...")
-    
-    # Generate products for all combinations
-    all_products_dfs = []
-    combination_metadata = []  # Store metadata for each combination
-    
-    for combo_idx, selected_reagents_per_position in enumerate(all_warmup_combinations):
-        try:
-            # Create minimal library with selected reagents
-            temp_library = create_minimal_library(
-                reagent_lists=selected_reagents_per_position,
-                reaction_smarts=reaction_smarts,
-                scaffold_smiles=scaffold,
-                output_dir=output_dir,
-                route_uuid=route_uuid,
-                atom_diff_min=atom_diff_min,
-                atom_diff_max=atom_diff_max,
-                reaction_name=reaction_name,
-                base_reactant_mols=base_reactant_mols
-            )
-            
-            # Generate products using SlipperSynthesizer
-            synthesizer = SlipperSynthesizer(
-                library=temp_library,
-                output_dir=output_dir,
-                skip_filtering=True
-            )
-            products_df = synthesizer.get_products()
-            
-            if not products_df.empty:
-                # Add metadata to track which combination this came from
-                products_df['_combo_idx'] = combo_idx
-                products_df['_iteration'] = combination_to_iteration[combo_idx]
-                # Store default reactant SMILES for this combination
-                default_r1 = selected_reagents_per_position[0][0] if len(selected_reagents_per_position) > 0 and len(selected_reagents_per_position[0]) > 0 else ''
-                default_r2 = selected_reagents_per_position[1][0] if len(selected_reagents_per_position) > 1 and len(selected_reagents_per_position[1]) > 0 else ''
-                products_df['_default_r1'] = default_r1
-                products_df['_default_r2'] = default_r2
-                
-                # Make names unique by appending combo_idx to avoid deduplication
-                # This ensures each warmup combination gets its own product directory even if SMILES are identical
-                if 'name' in products_df.columns:
-                    products_df['name'] = products_df['name'].astype(str) + f'-warmup-{combo_idx}'
-                else:
-                    # If name doesn't exist, create it from SMILES + combo_idx
-                    products_df['name'] = products_df['smiles'].astype(str).apply(
-                        lambda x: f"{x[:50]}-warmup-{combo_idx}" if len(x) > 50 else f"{x}-warmup-{combo_idx}"
-                    )
-                
-                all_products_dfs.append(products_df)
-                combination_metadata.append({
-                    'combo_idx': combo_idx,
-                    'iteration': combination_to_iteration[combo_idx],
-                    'default_r1': default_r1,
-                    'default_r2': default_r2
-                })
-            
-            # Clean up aggressively
-            if 'temp_library' in locals():
-                del temp_library
-            if 'synthesizer' in locals():
-                del synthesizer
-            if 'products_df' in locals():
-                del products_df
-        except Exception as e:
-            logger.warning(f"Error generating products for warmup combination {combo_idx}: {e}")
-            continue
-    
-    if not all_products_dfs:
+
+    # Carry the combination's identity through placement, so a pose can be
+    # traced back to the reagents and the warmup iteration that produced it.
+    extra_columns = []
+    for combo_idx, positions in enumerate(all_warmup_combinations):
+        default_r1 = positions[0][0] if len(positions) > 0 and len(positions[0]) > 0 else ''
+        default_r2 = positions[1][0] if len(positions) > 1 and len(positions[1]) > 0 else ''
+        extra_columns.append({
+            '_iteration': combination_to_iteration[combo_idx],
+            '_default_r1': default_r1,
+            '_default_r2': default_r2,
+        })
+
+    all_products = placement.enumerate_products_for_pairs(
+        all_warmup_combinations,
+        reaction_smarts=reaction_smarts,
+        scaffold=scaffold,
+        output_dir=output_dir,
+        route_uuid=route_uuid,
+        atom_diff_min=atom_diff_min,
+        atom_diff_max=atom_diff_max,
+        reaction_name=reaction_name,
+        base_reactant_mols=base_reactant_mols,
+        tag='warmup',
+        index_column='_combo_idx',
+        extra_columns=extra_columns,
+    )
+
+    if all_products is None:
         logger.warning("No products generated for warmup")
         return [[] for _ in range(len(all_warmup_combinations))]
-    
-    # Combine all products into single DataFrame
-    all_products = pd.concat(all_products_dfs, ignore_index=True)
-    logger.info(f"Generated {len(all_products)} total products from {len(all_products_dfs)} combinations. Placing all products in parallel...")
-    
+
+    logger.info(f"Generated {len(all_products)} total products from "
+                f"{all_products['_combo_idx'].nunique()} combinations. "
+                f"Placing all products in parallel...")
+
     # Place all products at once using Fragmenstein (parallelized)
     warmup_output_dir = os.path.join(output_dir, 'warmup')
     fitter.output_dir = warmup_output_dir
@@ -744,93 +702,35 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
         logger.info(f"Evaluating batch {batch_idx + 1}/{num_batches} (poses {start_idx + 1}-{end_idx} of {total_placements})...")
         
         for idx, row in batch_df.iterrows():
-            pose_path = row.get('path_to_mol')
-            # Fix TypeError: check if pose_path is a valid string path before using os.path.exists
-            if pose_path and isinstance(pose_path, str) and os.path.exists(pose_path):
-                try:
-                    combo_idx = row.get('_combo_idx')
-                    iteration = row.get('_iteration', combination_to_iteration.get(combo_idx, 0))
-                    product_smiles = row.get('smiles', '')
-                    # Extract ddG and RMSD for combined scoring (used by CombinedScoreEvaluator)
-                    ddG_value = row.get('∆∆G', np.nan)
-                    rmsd_value = row.get('comRMSD', np.nan)
-                    
-                    # Extract LE and N_HA for interaction_mode support
-                    LE_value = row.get('LE', np.nan)
-                    if pd.notna(LE_value):
-                        LE_value = float(LE_value)
-                    else:
-                        LE_value = None
-                    
-                    n_heavy_atoms_value = row.get('N_HA', None)
-                    if pd.notna(n_heavy_atoms_value):
-                        n_heavy_atoms_value = int(n_heavy_atoms_value)
-                    else:
-                        n_heavy_atoms_value = None
-                    
-                    score = evaluator.evaluate(
-                        pose_path, 
-                        smiles=product_smiles, 
-                        iteration=iteration,
-                        ddG=ddG_value,
-                        rmsd=rmsd_value,
-                        LE=LE_value,
-                        n_heavy_atoms=n_heavy_atoms_value
-                    )
-                    
-                    if not np.isnan(score):
-                        inchi_key = None
-                        if product_smiles:
-                            try:
-                                inchi_key = fairy.generate_inchi_ID(product_smiles, isomeric=False)
-                            except Exception as e:
-                                logger.debug(f"Could not generate InChI key for {product_smiles}: {e}")
-                        
-                        default_r1 = row.get('_default_r1', '')
-                        default_r2 = row.get('_default_r2', '')
-                        r1_smiles = row.get('r1_smiles', default_r1)
-                        r2_smiles = row.get('r2_smiles', default_r2)
-                        
-                        # Start with all columns from the row (includes all Fragmenstein data)
-                        result = row.to_dict()
-                        
-                        # Convert non-serializable objects to strings (e.g., RDKit Mol objects)
-                        for key, value in result.items():
-                            if value is not None and not isinstance(value, (str, int, float, bool, list, dict)) and not pd.isna(value):
-                                try:
-                                    # Try to convert to string representation
-                                    result[key] = str(value)
-                                except Exception:
-                                    # If conversion fails, set to empty string
-                                    result[key] = ''
-                        
-                        # Add/override with our specific fields
-                        result.update({
-                            'iteration': int(iteration),
-                            'is_warmup': True,
-                            'product_name': row.get('name', ''),
-                            'product_smiles': product_smiles,
-                            'inchi_key': inchi_key,
-                            'r1_smiles': r1_smiles,
-                            'r2_smiles': r2_smiles,
-                            'pose_path': pose_path,
-                            'score': score,
-                            'timestamp': datetime.now().isoformat()
-                        })
-                        
-                        # Ensure standard column names (some may use different symbols)
-                        # Keep both original and standard names for compatibility
-                        if '∆∆G' in result and 'ddG' not in result:
-                            result['ddG'] = result['∆∆G']
-                        if '∆G_bound' in result and 'dG_bound' not in result:
-                            result['dG_bound'] = result['∆G_bound']
-                        if '∆G_unbound' in result and 'dG_unbound' not in result:
-                            result['dG_unbound'] = result['∆G_unbound']
-                        results_by_iteration[int(iteration)].append(result)
-                except Exception as e:
-                    logger.warning(f"Error evaluating pose {pose_path}: {e}")
+            pose_path = placement.resolve_pose_path(row)
+            if pose_path is None:
+                continue
+            try:
+                combo_idx = row.get('_combo_idx')
+                iteration = int(row.get('_iteration', combination_to_iteration.get(combo_idx, 0)))
+
+                score = placement.evaluate_pose(
+                    row, evaluator, pose_path=pose_path, iteration=iteration
+                )
+
+                if score is None or np.isnan(score):
                     continue
-        
+
+                results_by_iteration[iteration].append(
+                    placement.build_result_record(
+                        row,
+                        iteration=iteration,
+                        score=score,
+                        pose_path=pose_path,
+                        is_warmup=True,
+                        default_r1=row.get('_default_r1', ''),
+                        default_r2=row.get('_default_r2', ''),
+                    )
+                )
+            except Exception as e:
+                logger.warning(f"Error evaluating pose {pose_path}: {e}")
+                continue
+
         # Clean up batch and force garbage collection to free memory
         del batch_df
         import gc
@@ -847,7 +747,6 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
     if 'placements_df' in locals():
         del placements_df
     del all_warmup_combinations
-    del combination_metadata
     del results_by_iteration
     import gc
     gc.collect()
@@ -896,220 +795,93 @@ def _run_ts_iteration(iteration: int,
         List of result dictionaries
     """
     import gc
-    # Import here to avoid circular import
-    from syndirella.sampling_methods.ts.minimal_library import create_minimal_library
-    
+
     iteration_results = []
-    
+
     try:
-        # Create minimal library with selected reagents
-        # base_reactant_mols will be extracted automatically from reagent_lists if not provided
-        temp_library = create_minimal_library(
-            reagent_lists=selected_reagents_per_position,
+        products_df = placement.enumerate_products_for_pairs(
+            [selected_reagents_per_position],
             reaction_smarts=reaction_smarts,
-            scaffold_smiles=scaffold,
+            scaffold=scaffold,
             output_dir=output_dir,
             route_uuid=route_uuid,
             atom_diff_min=atom_diff_min,
             atom_diff_max=atom_diff_max,
             reaction_name=reaction_name,
-            base_reactant_mols=base_reactant_mols  # Pass through to use molecules from reagent files if available
+            base_reactant_mols=base_reactant_mols,
+            # Each iteration places into a directory of its own, so product
+            # names need no disambiguating suffix.
+            tag=None,
         )
-        
-        # Generate products using SlipperSynthesizer
-        # Skip filtering since reagents are already filtered before TS sampling
-        synthesizer = SlipperSynthesizer(
-            library=temp_library,
-            output_dir=output_dir,
-            skip_filtering=True
-        )
-        products_df = synthesizer.get_products()
-        
-        if products_df.empty:
+
+        if products_df is None or products_df.empty:
             logger.warning(f"Iteration {iteration}: No products generated")
             return []
-        
+
         # Place products using SlipperFitter (reuse instance)
         iteration_output_dir = os.path.join(output_dir, f'iteration_{iteration}')
         fitter.output_dir = iteration_output_dir
         fitter.final_products = products_df
         fitter.final_products_pkl_path = None
         fitter.final_products_csv_path = None
-        
+
         placements_df = fitter.fit_products()
-        
+
         if placements_df.empty:
             logger.warning(f"Iteration {iteration}: No products placed")
             return []
-        
+
         # Extract reactant SMILES from selected_reagents_per_position as default
         # selected_reagents_per_position is a list of lists, one per reactant position
         default_r1_smiles = selected_reagents_per_position[0][0] if len(selected_reagents_per_position) > 0 and len(selected_reagents_per_position[0]) > 0 else ''
         default_r2_smiles = selected_reagents_per_position[1][0] if len(selected_reagents_per_position) > 1 and len(selected_reagents_per_position[1]) > 0 else ''
-        
+
+        # Fragmenstein can count interactions itself; when it has, the
+        # evaluators take that count instead of registering the pose with HIPPO.
+        use_fragmenstein_interactions = bool(
+            fitter is not None
+            and getattr(fitter, 'use_fragmenstein_interactions', False)
+        )
+        if use_fragmenstein_interactions:
+            logger.info(f"TS iteration {iteration}: using Fragmenstein interactions")
+
         # Evaluate products
         for idx, row in placements_df.iterrows():
-            pose_path = row.get('path_to_mol')
-            
-            # Check if pose_path is valid
-            if pose_path is None or (isinstance(pose_path, float) and np.isnan(pose_path)):
-                logger.debug(f"Iteration {iteration}, product {row.get('name', 'unknown')}: pose_path is None or NaN")
+            pose_path = placement.resolve_pose_path(row)
+            if pose_path is None:
                 continue
-            
-            # Convert to string if needed and check if it's a valid path
-            if not isinstance(pose_path, (str, os.PathLike)):
-                logger.warning(f"Iteration {iteration}, product {row.get('name', 'unknown')}: pose_path has invalid type: {type(pose_path)}")
-                continue
-            
-            pose_path = str(pose_path)
-            
-            if not os.path.exists(pose_path):
-                logger.debug(f"Iteration {iteration}, product {row.get('name', 'unknown')}: pose file not found: {pose_path}")
-                continue
-            
-            if not os.access(pose_path, os.R_OK):
-                logger.warning(f"Iteration {iteration}, product {row.get('name', 'unknown')}: pose file not readable: {pose_path}")
-                continue
-            
+
             try:
-                # Get product SMILES for compound registration
-                product_smiles = row.get('smiles', '')
-                if not product_smiles:
-                    logger.debug(f"Iteration {iteration}, product {row.get('name', 'unknown')}: missing SMILES")
-                
-                # Extract ddG and RMSD for combined scoring (used by CombinedScoreEvaluator)
-                ddG_value = row.get('∆∆G', np.nan)
-                rmsd_value = row.get('comRMSD', np.nan)
-                
-                # Extract LE and N_HA for interaction_mode support
-                LE_value = row.get('LE', np.nan)
-                if pd.notna(LE_value):
-                    LE_value = float(LE_value)
-                else:
-                    LE_value = None
-                
-                n_heavy_atoms_value = row.get('N_HA', None)
-                if pd.notna(n_heavy_atoms_value):
-                    n_heavy_atoms_value = int(n_heavy_atoms_value)
-                else:
-                    n_heavy_atoms_value = None
-                
-                # Check if using Fragmenstein interactions
-                use_fragmenstein_interactions = (
-                    fitter is not None and 
-                    hasattr(fitter, 'use_fragmenstein_interactions') and 
-                    fitter.use_fragmenstein_interactions
+                score = placement.evaluate_pose(
+                    row,
+                    evaluator,
+                    pose_path=pose_path,
+                    iteration=iteration,
+                    use_fragmenstein_interactions=use_fragmenstein_interactions,
                 )
-                
-                # Extract n_interactions from placements if using Fragmenstein interactions
-                n_interactions_from_fragmenstein = None
-                if use_fragmenstein_interactions:
-                    n_interactions_from_fragmenstein = row.get('n_interactions', np.nan)
-                    if pd.notna(n_interactions_from_fragmenstein):
-                        n_interactions_from_fragmenstein = float(n_interactions_from_fragmenstein)
-                    else:
-                        n_interactions_from_fragmenstein = None
-                
-                # Log first few evaluations to show which path is being taken
-                if len(iteration_results) < 3:
-                    if use_fragmenstein_interactions:
-                        logger.info(f"[use_fragmenstein_interactions] TS iteration {iteration}: Using Fragmenstein interactions")
-                        if n_interactions_from_fragmenstein is not None:
-                            logger.info(f"[use_fragmenstein_interactions]   n_interactions={n_interactions_from_fragmenstein} (from Fragmenstein)")
-                        else:
-                            logger.warning(f"[use_fragmenstein_interactions]   n_interactions not found in row, falling back to HIPPO")
-                    else:
-                        logger.debug(f"[use_fragmenstein_interactions] TS iteration {iteration}: Using HIPPO interactions (use_fragmenstein_interactions=False)")
-                
-                # Evaluate pose
-                # If using Fragmenstein interactions, pass n_interactions directly and skip pose path
-                if use_fragmenstein_interactions and n_interactions_from_fragmenstein is not None:
-                    # Use Fragmenstein interactions - pass None for pose_path to skip HIPPO registration
-                    if len(iteration_results) < 3:
-                        logger.info(f"[use_fragmenstein_interactions] TS iteration {iteration}: Skipping HIPPO pose registration, using n_interactions={n_interactions_from_fragmenstein}")
-                    score = evaluator.evaluate(
-                        None,  # Skip pose path when using Fragmenstein interactions
-                        smiles=product_smiles, 
-                        iteration=iteration,
-                        ddG=ddG_value,
-                        rmsd=rmsd_value,
-                        n_interactions=n_interactions_from_fragmenstein,
-                        LE=LE_value,
-                        n_heavy_atoms=n_heavy_atoms_value
-                    )
-                else:
-                    # Use HIPPO interactions - normal flow
-                    score = evaluator.evaluate(
-                        pose_path, 
-                        smiles=product_smiles, 
-                        iteration=iteration,
-                        ddG=ddG_value,
-                        rmsd=rmsd_value,
-                        LE=LE_value,
-                        n_heavy_atoms=n_heavy_atoms_value
-                    )
-                if not np.isnan(score):
-                    # Generate InChI key from product SMILES
-                    inchi_key = None
-                    if product_smiles:
-                        try:
-                            inchi_key = fairy.generate_inchi_ID(product_smiles, isomeric=False)
-                        except Exception as e:
-                            logger.debug(f"Iteration {iteration}: Could not generate InChI key for {product_smiles}: {e}")
-                    
-                    # Get reactant SMILES from row if available, otherwise use default from selected_reagents_per_position
-                    r1_smiles = row.get('r1_smiles', default_r1_smiles)
-                    r2_smiles = row.get('r2_smiles', default_r2_smiles)
-                    
-                    # Start with all columns from the row (includes all Fragmenstein data)
-                    result = row.to_dict()
-                    
-                    # Convert non-serializable objects to strings (e.g., RDKit Mol objects)
-                    for key, value in result.items():
-                        if value is not None and not isinstance(value, (str, int, float, bool, list, dict)) and not pd.isna(value):
-                            try:
-                                # Try to convert to string representation
-                                result[key] = str(value)
-                            except Exception:
-                                # If conversion fails, set to empty string
-                                result[key] = ''
-                    
-                    # Add/override with our specific fields
-                    result.update({
-                        'iteration': iteration,
-                        'is_warmup': is_warmup,
-                        'product_name': row.get('name', ''),
-                        'product_smiles': product_smiles,
-                        'inchi_key': inchi_key,
-                        'r1_smiles': r1_smiles,
-                        'r2_smiles': r2_smiles,
-                        'pose_path': pose_path,
-                        'score': score,
-                        'timestamp': datetime.now().isoformat()
-                    })
-                    
-                    # Ensure standard column names (some may use different symbols)
-                    # Keep both original and standard names for compatibility
-                    if '∆∆G' in result and 'ddG' not in result:
-                        result['ddG'] = result['∆∆G']
-                    if '∆G_bound' in result and 'dG_bound' not in result:
-                        result['dG_bound'] = result['∆G_bound']
-                    if '∆G_unbound' in result and 'dG_unbound' not in result:
-                        result['dG_unbound'] = result['∆G_unbound']
-                    iteration_results.append(result)
-                else:
+
+                if score is None or np.isnan(score):
                     logger.debug(f"Iteration {iteration}, product {row.get('name', 'unknown')}: evaluation returned NaN")
+                    continue
+
+                iteration_results.append(
+                    placement.build_result_record(
+                        row,
+                        iteration=iteration,
+                        score=score,
+                        pose_path=pose_path,
+                        is_warmup=is_warmup,
+                        default_r1=default_r1_smiles,
+                        default_r2=default_r2_smiles,
+                    )
+                )
             except Exception as e:
                 logger.warning(f"Iteration {iteration}, product {row.get('name', 'unknown')}: Error evaluating pose {pose_path}: {e}")
                 import traceback
                 logger.debug(traceback.format_exc())
                 continue
-        
+
         # Clean up temporary objects aggressively
-        if 'temp_library' in locals():
-            del temp_library
-        if 'synthesizer' in locals():
-            del synthesizer
         if 'products_df' in locals():
             del products_df
         if 'placements_df' in locals():

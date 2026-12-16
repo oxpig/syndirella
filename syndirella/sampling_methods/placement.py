@@ -14,6 +14,7 @@ PlacementEvaluator (used by surrogate AL) both call it.
 
 import logging
 import os
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -32,6 +33,17 @@ AGGREGATORS: Dict[str, Callable[[List[float]], float]] = {
 }
 
 
+def _as_positions(combination) -> List[List[str]]:
+    """
+    Normalise one reactant combination to a list of per-position reagent lists.
+
+    Callers hold combinations in two shapes: a flat tuple of one SMILES per
+    position (what the samplers pick), or a list of per-position lists (what
+    create_minimal_library wants). Accept both.
+    """
+    return [[item] if isinstance(item, str) else list(item) for item in combination]
+
+
 def enumerate_products_for_pairs(
     pairs: List[Tuple[str, ...]],
     *,
@@ -43,15 +55,22 @@ def enumerate_products_for_pairs(
     atom_diff_max: int,
     reaction_name: str,
     base_reactant_mols: Dict[int, Chem.Mol],
-    tag: str = "batch",
+    tag: Optional[str] = "batch",
+    index_column: str = "_pair_idx",
+    extra_columns: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[pd.DataFrame]:
     """
     Enumerate products for each reactant combination, tagged by its index.
 
-    Each row carries `_pair_idx`, so scores can be mapped back to the pair that
-    produced them, and a name suffixed with `tag` and that index, so two pairs
-    yielding the same SMILES still get their own product directory instead of
-    being deduplicated into one.
+    Each row carries `index_column`, so scores can be mapped back to the pair
+    that produced them. When `tag` is given, each name is suffixed with it and
+    that index, so two pairs yielding the same SMILES still get their own
+    product directory instead of being deduplicated into one; pass tag=None to
+    leave names untouched, which is right when each combination is already
+    placed into an output directory of its own.
+
+    `extra_columns`, if given, holds one dict of additional columns per pair --
+    whatever the caller needs carried through placement and back.
 
     Returns the concatenated products, or None if nothing enumerated.
     """
@@ -62,7 +81,7 @@ def enumerate_products_for_pairs(
     for pair_idx, reagents in enumerate(pairs):
         try:
             temp_library = create_minimal_library(
-                reagent_lists=[[smi] for smi in reagents],
+                reagent_lists=_as_positions(reagents),
                 reaction_smarts=reaction_smarts,
                 scaffold_smiles=scaffold,
                 output_dir=output_dir,
@@ -84,15 +103,19 @@ def enumerate_products_for_pairs(
                 continue
 
             products_df = products_df.copy()
-            products_df["_pair_idx"] = pair_idx
-            if "name" in products_df.columns:
-                products_df["name"] = (
-                    products_df["name"].astype(str) + f"-{tag}-{pair_idx}"
-                )
-            else:
-                products_df["name"] = products_df["smiles"].astype(str).apply(
-                    lambda x: f"{x[:50]}-{tag}-{pair_idx}"
-                )
+            products_df[index_column] = pair_idx
+            if extra_columns is not None and pair_idx < len(extra_columns):
+                for column, value in extra_columns[pair_idx].items():
+                    products_df[column] = value
+            if tag is not None:
+                if "name" in products_df.columns:
+                    products_df["name"] = (
+                        products_df["name"].astype(str) + f"-{tag}-{pair_idx}"
+                    )
+                else:
+                    products_df["name"] = products_df["smiles"].astype(str).apply(
+                        lambda x: f"{x[:50]}-{tag}-{pair_idx}"
+                    )
             frames.append(products_df)
         except Exception as exc:
             logger.warning("Error enumerating products for pair %d: %s", pair_idx, exc)
@@ -109,6 +132,149 @@ def enumerate_products_for_pairs(
     if not frames:
         return None
     return pd.concat(frames, ignore_index=True)
+
+
+def resolve_pose_path(row) -> Optional[str]:
+    """
+    Return the row's pose file if it exists and is readable, else None.
+
+    A placement row can carry no path at all, NaN, a non-path object, a path to
+    a file Fragmenstein never wrote, or one we cannot read. All of those mean
+    the same thing to a caller: there is no pose here to score.
+    """
+    pose_path = row.get("path_to_mol")
+    if pose_path is None or (isinstance(pose_path, float) and np.isnan(pose_path)):
+        return None
+    if not isinstance(pose_path, (str, os.PathLike)):
+        logger.warning(
+            "Product %s: pose_path has invalid type %s.",
+            row.get("name", "unknown"),
+            type(pose_path),
+        )
+        return None
+    pose_path = str(pose_path)
+    if not os.path.exists(pose_path):
+        logger.debug("Product %s: pose file not found: %s", row.get("name", "unknown"), pose_path)
+        return None
+    if not os.access(pose_path, os.R_OK):
+        logger.warning(
+            "Product %s: pose file not readable: %s", row.get("name", "unknown"), pose_path
+        )
+        return None
+    return pose_path
+
+
+def evaluate_pose(
+    row,
+    pose_evaluator,
+    *,
+    pose_path: str,
+    iteration: int,
+    use_fragmenstein_interactions: bool = False,
+) -> float:
+    """
+    Score one placed pose, reading the fields the evaluators expect off the row.
+
+    Every evaluator takes the pose and its SMILES; the composite ones also want
+    ddG, RMSD, ligand efficiency and heavy-atom count, and reading those off a
+    Fragmenstein row is the fiddly part worth having in one place.
+
+    With `use_fragmenstein_interactions`, an n_interactions column on the row is
+    passed straight through and the pose path is withheld, which is what tells
+    the interaction evaluators not to register the pose with HIPPO themselves.
+    """
+    le_value = row.get("LE", np.nan)
+    le_value = float(le_value) if pd.notna(le_value) else None
+
+    n_ha = row.get("N_HA", None)
+    n_ha = int(n_ha) if pd.notna(n_ha) else None
+
+    kwargs = dict(
+        smiles=row.get("smiles", ""),
+        iteration=iteration,
+        ddG=row.get("∆∆G", np.nan),
+        rmsd=row.get("comRMSD", np.nan),
+        LE=le_value,
+        n_heavy_atoms=n_ha,
+    )
+
+    if use_fragmenstein_interactions:
+        n_interactions = row.get("n_interactions", np.nan)
+        if pd.notna(n_interactions):
+            return pose_evaluator.evaluate(
+                None, n_interactions=float(n_interactions), **kwargs
+            )
+        logger.warning(
+            "Product %s: n_interactions not found in row, falling back to HIPPO.",
+            row.get("name", "unknown"),
+        )
+
+    return pose_evaluator.evaluate(pose_path, **kwargs)
+
+
+def build_result_record(
+    row,
+    *,
+    iteration: int,
+    score: float,
+    pose_path: Optional[str],
+    is_warmup: bool,
+    default_r1: str = "",
+    default_r2: str = "",
+) -> Dict[str, Any]:
+    """
+    Turn a scored placement row into the result record the TS results CSV holds.
+
+    Every Fragmenstein column is kept, with anything unserialisable (RDKit mols,
+    chiefly) stringified, so nothing placement measured is lost. The ddG columns
+    are aliased to ASCII names alongside the originals, because the analysis
+    scripts in the Zenodo deposit read `ddG`, not `∆∆G`.
+    """
+    product_smiles = row.get("smiles", "")
+
+    inchi_key = None
+    if product_smiles:
+        try:
+            inchi_key = fairy.generate_inchi_ID(product_smiles, isomeric=False)
+        except Exception as exc:
+            logger.debug("Could not generate InChI key for %s: %s", product_smiles, exc)
+
+    result = row.to_dict()
+    for key, value in result.items():
+        if (
+            value is not None
+            and not isinstance(value, (str, int, float, bool, list, dict))
+            and not pd.isna(value)
+        ):
+            try:
+                result[key] = str(value)
+            except Exception:
+                result[key] = ""
+
+    result.update(
+        {
+            "iteration": int(iteration),
+            "is_warmup": is_warmup,
+            "product_name": row.get("name", ""),
+            "product_smiles": product_smiles,
+            "inchi_key": inchi_key,
+            "r1_smiles": row.get("r1_smiles", default_r1),
+            "r2_smiles": row.get("r2_smiles", default_r2),
+            "pose_path": pose_path,
+            "score": score,
+            "timestamp": datetime.now().isoformat(),
+        }
+    )
+
+    for original, ascii_name in (
+        ("∆∆G", "ddG"),
+        ("∆G_bound", "dG_bound"),
+        ("∆G_unbound", "dG_unbound"),
+    ):
+        if original in result and ascii_name not in result:
+            result[ascii_name] = result[original]
+
+    return result
 
 
 def score_placements(
@@ -144,23 +310,15 @@ def score_placements(
         )
 
         for _, row in batch_df.iterrows():
-            pose_path = row.get("path_to_mol")
-            if not (pose_path and isinstance(pose_path, str) and os.path.exists(pose_path)):
+            pose_path = resolve_pose_path(row)
+            if pose_path is None:
                 continue
             try:
-                le_value = row.get("LE", np.nan)
-                le_value = float(le_value) if pd.notna(le_value) else None
-                n_ha = row.get("N_HA", None)
-                n_ha = int(n_ha) if pd.notna(n_ha) else None
-
-                score = pose_evaluator.evaluate(
-                    pose_path,
-                    smiles=row.get("smiles", ""),
+                score = evaluate_pose(
+                    row,
+                    pose_evaluator,
+                    pose_path=pose_path,
                     iteration=int(row.get("_pair_idx", 0)),
-                    ddG=row.get("∆∆G", np.nan),
-                    rmsd=row.get("comRMSD", np.nan),
-                    LE=le_value,
-                    n_heavy_atoms=n_ha,
                 )
             except Exception as exc:
                 logger.warning("Evaluator failed on pose %s: %s", pose_path, exc)
