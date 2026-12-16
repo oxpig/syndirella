@@ -43,10 +43,6 @@ class LibraryConfig:
     elab_single_reactant_int: Optional[int] = None
     db_search_tool: DatabaseSearchTool = DEFAULT_DATABASE_SEARCH_TOOL
     reference_db: str = None
-    use_ts_rws: bool = False
-    ts_rws_method: str = 'ts'  # 'ts', 'rws', or 'cooling_rws'
-    ts_rws_max_selections: Optional[int] = None  # None means select all
-    ts_rws_reference_smiles: Optional[str] = None  # For fingerprint-based evaluation
 
 
 @dataclass

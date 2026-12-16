@@ -15,6 +15,7 @@ from typing import (List, Dict, Tuple, Optional)
 import pandas as pd
 from pandas import DataFrame
 from rdkit import DataStructs
+from rdkit import Chem
 from rdkit.Chem.FilterCatalog import *
 
 import syndirella.utils.fairy as fairy
@@ -46,7 +47,8 @@ class Library:
                  db_search_tool: DatabaseSearchTool,
                  elab_single_reactant: bool,
                  elab_single_reactant_int: Optional[int] = None,
-                 reference_db: str = None):
+                 reference_db: str = None,
+                 reagent_dataframes: Optional[Dict[int, pd.DataFrame]] = None):
         # Create configuration object
         self.config = LibraryConfig(
             output_dir=output_dir,
@@ -74,6 +76,7 @@ class Library:
         self.logger = logging.getLogger(f"{__name__}")
         self.r1 = None
         self.r2 = None
+        self.reagent_dataframes: Optional[Dict[int, pd.DataFrame]] = reagent_dataframes
 
     @property
     def id(self) -> str:
@@ -145,41 +148,73 @@ class Library:
 
     def process_reactant(self, reactant: Chem.Mol, reactant_smarts: str, analogue_prefix: str) -> tuple[
         DataFrame, tuple[str, str]]:
-        # search for analogues csv if already created. Perform for all reactants.
-        reactant_analogues_path, internal_step, previous_product = self.check_analogues_pkl_exists(analogue_prefix,
-                                                                                                   reactant)
+        # First check if reagent_dataframes is provided (from user-specified reagent files)
         analogues: List[str] | None = None
+        previous_product: bool = False  # Initialize for use in process_analogues
         
-        if reactant_analogues_path is not None:
-            analogues: List[str] = self.load_library(reactant_analogues_path,
-                                                     analogue_prefix,
-                                                     internal_step)
-        else:
-            # Perform database search based on the selected tool
-            if self.db_search_tool == DatabaseSearchTool.ARTHOR:
-                self.logger.info(f"Using Arthor for database search for {analogue_prefix}")
-                database_search = Arthor()
-            elif self.db_search_tool == DatabaseSearchTool.MANIFOLD:
-                self.logger.info(f"Using Postera/Manifold for database search for {analogue_prefix}")
-                database_search = Postera()
-            elif self.db_search_tool == DatabaseSearchTool.HIPPO:
-                assert self.reference_db
-                self.logger.info(f"Using HIPPO for database search for {analogue_prefix}")
-                self.logger.info(f"reference_db={self.reference_db}")
-                database_search = Hippo(self.reference_db)
-            else:
-                self.logger.error(f"Database search tool {self.db_search_tool} not found.")
-                raise ValueError(f"Database search tool {self.db_search_tool} not found.")
+        if self.reagent_dataframes is not None:
+            # Extract reactant index from analogue_prefix (e.g., "r1" -> 1, "r2" -> 2)
+            try:
+                reactant_index = int(analogue_prefix.replace('r', ''))
+            except (ValueError, AttributeError):
+                self.logger.warning(f"Could not extract reactant index from analogue_prefix '{analogue_prefix}'. Falling back to database search.")
+                reactant_index = None
             
-            analogues: List[str] | None = database_search.perform_database_search(
-                reactant=reactant,
-                reaction_name=self.reaction.reaction_name,
-                search_type="superstructure"
-            )
+            if reactant_index is not None and reactant_index in self.reagent_dataframes:
+                df = self.reagent_dataframes[reactant_index]
+                if df is not None and not df.empty:
+                    self.logger.info(f"Using reagent file data for {analogue_prefix}. No validation is performed to ensure reagents match the route.")
+                    # Extract SMILES column
+                    smiles_col = f"{analogue_prefix}_smiles"
+                    if smiles_col in df.columns:
+                        analogues = df[smiles_col].dropna().unique().tolist()
+                    else:
+                        # Try alternative column name
+                        alt_col = f"r{reactant_index}_smiles"
+                        if alt_col in df.columns:
+                            analogues = df[alt_col].dropna().unique().tolist()
+                        else:
+                            self.logger.warning(f"Could not find SMILES column for {analogue_prefix} in reagent DataFrame. Falling back to database search.")
             
             if analogues is None:
-                self.logger.warning(f"Database search failed for {analogue_prefix}.")
-                raise APIQueryError(f"Database search of {self.db_search_tool} failed for {analogue_prefix}.")
+                self.logger.warning(f"Reagent DataFrame not found or empty for {analogue_prefix}. Falling back to database search.")
+        
+        # If reagent_dataframes not provided or didn't work, check for existing files or do database search
+        if analogues is None:
+            # search for analogues csv if already created. Perform for all reactants.
+            reactant_analogues_path, internal_step, previous_product = self.check_analogues_pkl_exists(analogue_prefix,
+                                                                                                       reactant)
+            
+            if reactant_analogues_path is not None:
+                analogues: List[str] = self.load_library(reactant_analogues_path,
+                                                         analogue_prefix,
+                                                         internal_step)
+            else:
+                # Perform database search based on the selected tool
+                if self.db_search_tool == DatabaseSearchTool.ARTHOR:
+                    self.logger.info(f"Using Arthor for database search for {analogue_prefix}")
+                    database_search = Arthor()
+                elif self.db_search_tool == DatabaseSearchTool.MANIFOLD:
+                    self.logger.info(f"Using Postera/Manifold for database search for {analogue_prefix}")
+                    database_search = Postera()
+                elif self.db_search_tool == DatabaseSearchTool.HIPPO:
+                    assert self.reference_db
+                    self.logger.info(f"Using HIPPO for database search for {analogue_prefix}")
+                    self.logger.info(f"reference_db={self.reference_db}")
+                    database_search = Hippo(self.reference_db)
+                else:
+                    self.logger.error(f"Database search tool {self.db_search_tool} not found.")
+                    raise ValueError(f"Database search tool {self.db_search_tool} not found.")
+                
+                analogues: List[str] | None = database_search.perform_database_search(
+                    reactant=reactant,
+                    reaction_name=self.reaction.reaction_name,
+                    search_type="superstructure"
+                )
+                
+                if analogues is None:
+                    self.logger.warning(f"Database search failed for {analogue_prefix}.")
+                    raise APIQueryError(f"Database search of {self.db_search_tool} failed for {analogue_prefix}.")
         
         df, analogue_columns = self.process_analogues(analogues, reactant_smarts, analogue_prefix, previous_product)
         self.save_library(df, analogue_prefix)
