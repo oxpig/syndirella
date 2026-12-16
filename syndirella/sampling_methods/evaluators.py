@@ -2269,3 +2269,200 @@ class PlacementEvaluator(Evaluator):
     @property
     def counter(self) -> int:
         return self.num_evaluations
+
+
+class SucosEvaluator(Evaluator):
+    """
+    Score a placed pose by SuCOS against the hits: the paper's objective, minus
+    the CNN_VS term.
+
+    This is the default pose evaluator for a from-scratch run, because it needs
+    nothing but RDKit -- no HIPPO database, no GNINA, no interaction
+    fingerprinting. The preprint's score is
+
+        sucos_x_cnnvs = fragments_sucos_joint * CNN_VS
+
+    so SuCOS alone is the fragment-overlap half of it, on the same [0, 1] scale.
+    For the full product score, install GNINA and use SucosCnnVsEvaluator.
+
+    By default the reference is the *joint* mol -- all hits combined into one
+    composite -- which rewards a product that spans the fragments rather than
+    one that sits on any single hit. That is what the paper used. Set
+    `reference="mean"` to average SuCOS across the hits individually instead.
+    """
+
+    def __init__(self, input_dict: Dict[str, Any]):
+        from syndirella.sampling_methods import sucos as sucos_mod
+
+        self.num_evaluations = 0
+        self._sucos = sucos_mod
+
+        hits_path = input_dict.get("hits_path")
+        if not hits_path:
+            raise ValueError(
+                "SucosEvaluator requires hits_path: SuCOS is scored against the "
+                "fragment hits, so it needs the SDF they live in."
+            )
+        self.hits_path = hits_path
+        self.hits_names = list(input_dict.get("hits_names") or [])
+        self.reference_mode = str(input_dict.get("reference", "joint")).lower()
+        if self.reference_mode not in ("joint", "mean"):
+            raise ValueError(
+                f"SucosEvaluator reference must be 'joint' or 'mean', got {self.reference_mode!r}."
+            )
+
+        self._hit_mols = self._sucos.load_hits(hits_path, self.hits_names or None)
+        logger.info(
+            "SucosEvaluator scoring against %d hit(s) from %s (reference=%s).",
+            len(self._hit_mols), os.path.basename(str(hits_path)), self.reference_mode,
+        )
+
+        if self.reference_mode == "joint":
+            joint = self._sucos.build_joint_mol(self._hit_mols)
+            if joint is None:
+                raise ValueError(
+                    "Could not build a composite reference mol from the hits; "
+                    "try reference='mean'."
+                )
+            self._references = [joint]
+        else:
+            self._references = list(self._hit_mols)
+
+        # Reference features are the same for every product in a run, and
+        # recomputing them per pose dominates the cost otherwise.
+        self._reference_feats = [
+            self._sucos.get_mol_feats(ref) for ref in self._references
+        ]
+
+    @property
+    def counter(self) -> int:
+        """Return the number of evaluations performed."""
+        return self.num_evaluations
+
+    def evaluate(self, pose_path_or_pose, smiles: Optional[str] = None, **kwargs) -> float:
+        """
+        SuCOS of one placed pose, in [0, 1], or NaN if the pose cannot be read.
+
+        Extra keyword arguments (ddG, rmsd, LE, n_interactions, ...) are
+        accepted and ignored: SuCOS reads the geometry alone, which is what lets
+        it run without a database or a scoring model.
+        """
+        self.num_evaluations += 1
+
+        mol = self._sucos.load_pose(pose_path_or_pose)
+        if mol is None:
+            logger.debug("SucosEvaluator could not read pose: %s", pose_path_or_pose)
+            return float("nan")
+
+        scores = []
+        for ref, ref_feats in zip(self._references, self._reference_feats):
+            try:
+                sucos_score, _, _ = self._sucos.get_sucos_score(
+                    ref, mol, _ref_feats=ref_feats
+                )
+            except Exception as exc:
+                logger.debug("SuCOS failed on %s: %s", pose_path_or_pose, exc)
+                continue
+            scores.append(sucos_score)
+
+        if not scores:
+            return float("nan")
+        return float(np.mean(scores))
+
+
+class SucosCnnVsEvaluator(SucosEvaluator):
+    """
+    The preprint's score: SuCOS against the hits times GNINA's CNN_VS.
+
+        sucos_x_cnnvs = fragments_sucos_joint * CNN_VS
+
+    **GNINA is a separate install and is not a dependency of Syndirella.**
+    Constructing this evaluator fails with installation instructions when GNINA
+    cannot be found, rather than quietly scoring something else -- the CNN_VS
+    term is half the objective, and a run that silently dropped it would not be
+    the paper's method.
+
+    Poses are rescored a batch at a time via `prepare_batch`, because GNINA's
+    model load dominates the per-pose cost. A pose that was not in a prepared
+    batch is rescored on its own, which works but is slow.
+    """
+
+    def __init__(self, input_dict: Dict[str, Any]):
+        super().__init__(input_dict)
+        from syndirella.sampling_methods import gnina as gnina_mod
+
+        self._gnina = gnina_mod
+
+        receptor_path = input_dict.get("receptor_path") or input_dict.get("template_path")
+        if not receptor_path:
+            raise ValueError(
+                "SucosCnnVsEvaluator requires template_path (or receptor_path): "
+                "GNINA rescores a pose against the protein."
+            )
+        self.receptor_path = receptor_path
+
+        self.gnina_path = gnina_mod.find_gnina(input_dict.get("gnina_path"))
+        if self.gnina_path is None:
+            raise FileNotFoundError(gnina_mod.INSTALL_MESSAGE)
+
+        self.cnn = str(input_dict.get("cnn", "fast"))
+        self.cnn_scoring = str(input_dict.get("cnn_scoring", "rescore"))
+        self.gnina_seed = int(input_dict.get("gnina_seed", 42))
+        self.gnina_cpu_cores = int(input_dict.get("gnina_cpu_cores", 1))
+        self.gnina_no_gpu = bool(input_dict.get("gnina_no_gpu", False))
+        self.gnina_timeout = input_dict.get("gnina_timeout")
+
+        self._cnn_vs_cache: Dict[str, float] = {}
+
+        logger.info(
+            "SucosCnnVsEvaluator will rescore poses with GNINA at %s (--cnn %s), "
+            "scoring SuCOS x CNN_VS -- the preprint's objective.",
+            self.gnina_path, self.cnn,
+        )
+
+    def prepare_batch(self, pose_paths) -> None:
+        """Rescore a whole batch of poses with one GNINA call, filling the cache."""
+        pending = [
+            str(p) for p in pose_paths
+            if p is not None and str(p) not in self._cnn_vs_cache
+        ]
+        if not pending:
+            return
+        try:
+            self._cnn_vs_cache.update(
+                self._gnina.score_cnn_vs(
+                    pending,
+                    self.receptor_path,
+                    gnina_path=self.gnina_path,
+                    cnn=self.cnn,
+                    cnn_scoring=self.cnn_scoring,
+                    seed=self.gnina_seed,
+                    cpu_cores=self.gnina_cpu_cores,
+                    no_gpu=self.gnina_no_gpu,
+                    timeout=self.gnina_timeout,
+                )
+            )
+        except Exception as exc:
+            logger.warning("GNINA rescoring failed for a batch of %d poses: %s", len(pending), exc)
+
+    def evaluate(self, pose_path_or_pose, smiles: Optional[str] = None, **kwargs) -> float:
+        """
+        SuCOS x CNN_VS for one pose, or NaN if either term is unavailable.
+
+        NaN rather than a SuCOS-only score: dropping the CNN_VS term for some
+        poses and not others would mix two objectives in one run, and the
+        samplers treat NaN as "no evidence" rather than "bad compound".
+        """
+        sucos_score = super().evaluate(pose_path_or_pose, smiles=smiles, **kwargs)
+        if np.isnan(sucos_score):
+            return float("nan")
+
+        key = str(pose_path_or_pose)
+        if key not in self._cnn_vs_cache:
+            self.prepare_batch([key])
+        cnn_vs = self._cnn_vs_cache.get(key)
+        if cnn_vs is None:
+            logger.debug("No CNN_VS for pose %s; scoring it as NaN.", key)
+            return float("nan")
+
+        return float(sucos_score * cnn_vs)

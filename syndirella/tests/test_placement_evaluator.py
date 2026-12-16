@@ -217,10 +217,14 @@ class TestDefaultPoseEvaluatorScoresWithoutADatabase(unittest.TestCase):
     """
     The default pose evaluator must score with no HIPPO database.
 
-    CombinedScoreEvaluator, the previous default, scores interactions read from
-    a HIPPO db. Without a db_path it returns NaN for every pose and says so only
+    CombinedScoreEvaluator, the first default, scores interactions read from a
+    HIPPO db. Without a db_path it returns NaN for every pose and says so only
     at debug level, so a from-scratch run placed 890 poses, scored none of them,
     trained nothing, and still exited 0.
+
+    Interactions were never part of the paper's score anyway: that is
+    sucos_x_cnnvs = fragments_sucos_joint * CNN_VS. The default is now SuCOS
+    (pure RDKit), multiplied by CNN_VS where GNINA is installed.
     """
 
     def test_weighted_sum_scores_from_fragmenstein_fields_alone(self):
@@ -253,10 +257,14 @@ class TestDefaultPoseEvaluatorScoresWithoutADatabase(unittest.TestCase):
             atom_diff_min=0,
             atom_diff_max=10,
         )
-        self.assertEqual(arg["pose_evaluator_class_name"], "WeightedSumEvaluator")
-        self.assertEqual(
-            arg["pose_evaluator_arg"].get("interaction_mode"), "ligand_efficiency"
+        # The default is now the preprint's objective: SuCOS, times GNINA's
+        # CNN_VS where GNINA is installed. Either way it needs no database.
+        self.assertIn(
+            arg["pose_evaluator_class_name"],
+            ("SucosEvaluator", "SucosCnnVsEvaluator"),
         )
+        self.assertNotIn("db_path", arg["pose_evaluator_arg"])
+        self.assertEqual(arg["pose_evaluator_arg"].get("hits_path"), "/tmp/h.sdf")
 
     def test_an_explicit_pose_evaluator_still_wins(self):
         from syndirella.sampling_methods.ts.pipeline_integration import (

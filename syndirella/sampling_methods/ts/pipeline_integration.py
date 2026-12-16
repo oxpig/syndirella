@@ -60,6 +60,74 @@ def get_reaction_smarts_from_library(library) -> Optional[str]:
 
 
 
+def _default_pose_evaluator(cfg: Dict[str, Any], *, template_path: str,
+                            hits_path: str, hits_names) -> Dict[str, Any]:
+    """
+    Choose the pose evaluator for a from-scratch run, and say which was chosen.
+
+    The preprint scores sucos_x_cnnvs = fragments_sucos_joint * CNN_VS. SuCOS is
+    pure RDKit and always available; CNN_VS comes from GNINA, which is a separate
+    install and deliberately not a dependency of Syndirella. So a run gets the
+    paper's full score when GNINA is installed and the fragment-overlap half of
+    it when GNINA is missing -- loudly, because the two are different objectives
+    and a reader comparing numbers to the paper needs to know which they ran.
+    """
+    configured = cfg.get("pose_evaluator_class_name")
+    if configured:
+        return {
+            "pose_evaluator_class_name": configured,
+            "pose_evaluator_arg": cfg.get("pose_evaluator_arg", {}),
+        }
+
+    from syndirella.sampling_methods import gnina as gnina_mod
+
+    base_arg: Dict[str, Any] = {
+        "hits_path": hits_path,
+        "hits_names": list(hits_names or []),
+        "reference": cfg.get("sucos_reference", "joint"),
+    }
+
+    gnina_path = gnina_mod.find_gnina(cfg.get("gnina_path"))
+    if gnina_path is None:
+        logger.warning(
+            "=" * 72
+            + "\nScoring poses by SuCOS alone (SucosEvaluator).\n\n"
+            "GNINA was not found, so the CNN_VS term of the preprint's score "
+            "cannot be computed. The objective being optimised here is "
+            "fragments_sucos_joint, the fragment-overlap half of the paper's "
+            "sucos_x_cnnvs -- a different objective, so scores are NOT "
+            "comparable to the published numbers.\n\n"
+            "To score sucos_x_cnnvs as the paper did, install GNINA "
+            "(https://github.com/gnina/gnina) and put it on your PATH or set "
+            "GNINA_PATH=/path/to/gnina. It is a separate install because it is "
+            "a large binary that wants a GPU.\n"
+            + "=" * 72
+        )
+        return {
+            "pose_evaluator_class_name": "SucosEvaluator",
+            "pose_evaluator_arg": base_arg,
+        }
+
+    logger.info(
+        "Found GNINA at %s; scoring poses by SuCOS x CNN_VS, the preprint's objective.",
+        gnina_path,
+    )
+    cnn_arg = dict(base_arg)
+    cnn_arg.update({
+        "template_path": template_path,
+        "gnina_path": gnina_path,
+        "cnn": cfg.get("cnn", "fast"),
+        "cnn_scoring": cfg.get("cnn_scoring", "rescore"),
+        "gnina_cpu_cores": cfg.get("gnina_cpu_cores", 1),
+        "gnina_no_gpu": cfg.get("gnina_no_gpu", False),
+        "gnina_timeout": cfg.get("gnina_timeout"),
+    })
+    return {
+        "pose_evaluator_class_name": "SucosCnnVsEvaluator",
+        "pose_evaluator_arg": cnn_arg,
+    }
+
+
 def build_placement_evaluator_arg(cfg: Dict[str, Any], *, template_path: str,
                                  hits_path: str, hits_names, scaffold: str,
                                  reaction_smarts: str, reaction_name: str,
@@ -85,17 +153,18 @@ def build_placement_evaluator_arg(cfg: Dict[str, Any], *, template_path: str,
         "route_uuid": route_uuid,
         "atom_diff_min": atom_diff_min,
         "atom_diff_max": atom_diff_max,
-        # CombinedScoreEvaluator scores interactions, which it reads from a HIPPO
-        # database. Without a db_path it returns NaN for every pose -- silently,
-        # so a whole run scores nothing and still reports success. A fresh target
-        # has no such database, so the default scores what Fragmenstein already
-        # produced: ligand efficiency, ddG and RMSD, all of which come straight
-        # off the placement row. Pass pose_evaluator_class_name to override, and
-        # pose_evaluator_arg.db_path to score interactions instead.
-        "pose_evaluator_class_name": cfg.get("pose_evaluator_class_name", "WeightedSumEvaluator"),
-        "pose_evaluator_arg": cfg.get(
-            "pose_evaluator_arg", {"interaction_mode": "ligand_efficiency"}
-        ),
+        # The preprint's objective is sucos_x_cnnvs = fragments_sucos_joint x
+        # CNN_VS. Neither term involves protein-ligand interactions, so nothing
+        # here needs a HIPPO database -- CombinedScoreEvaluator, which does,
+        # returns NaN for every pose without one, silently, and a whole run then
+        # scores nothing and still reports success.
+        #
+        # SuCOS needs only RDKit, so it always works; CNN_VS needs GNINA, a
+        # separate install. The default is therefore the full product score when
+        # GNINA is present and SuCOS alone when it is not. Override with
+        # pose_evaluator_class_name.
+        **_default_pose_evaluator(cfg, template_path=template_path,
+                                  hits_path=hits_path, hits_names=hits_names),
         "n_cores": cfg.get("n_cores"),
         "placement_chunk_size": cfg.get("placement_chunk_size"),
         "evaluation_batch_size": cfg.get("evaluation_batch_size", 200),

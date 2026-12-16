@@ -358,11 +358,25 @@ def score_placements(
             total,
         )
 
+        # Resolve the batch's pose paths up front, so an evaluator that
+        # rescores with an external tool (GNINA) can do the whole batch in one
+        # call instead of launching per pose.
+        batch_rows = []
         for _, row in batch_df.iterrows():
             pose_path = resolve_pose_path(row, placement_output_dir)
             if pose_path is None:
                 n_missing += 1
                 continue
+            batch_rows.append((row, pose_path))
+
+        prepare = getattr(pose_evaluator, "prepare_batch", None)
+        if callable(prepare) and batch_rows:
+            try:
+                prepare([path for _, path in batch_rows])
+            except Exception as exc:
+                logger.warning("Evaluator could not prepare a batch of poses: %s", exc)
+
+        for row, pose_path in batch_rows:
             try:
                 score = evaluate_pose(
                     row,
