@@ -12,7 +12,7 @@ import shutil
 import time
 import copy
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -340,11 +340,63 @@ def _build_group_map(config: Dict[str, Any], series_ids: List[str]) -> Dict[str,
     return group_map
 
 
-def _safe_evaluate(evaluator, r1_smi: str, r2_smi: str, sid: str) -> float:
-    score = evaluator.evaluate(pd.Series(), r1_smiles=r1_smi, r2_smiles=r2_smi, series_id=sid)
+def _safe_evaluate(
+    evaluator,
+    r1_smi: str,
+    r2_smi: str,
+    sid: str,
+    cache: Optional[Dict[Tuple[str, str, str], float]] = None,
+) -> float:
+    """Score one product, preferring a score already batched into `cache`."""
+    key = (r1_smi, r2_smi, sid)
+    if cache is not None and key in cache:
+        score = cache.pop(key)
+    else:
+        score = evaluator.evaluate(pd.Series(), r1_smiles=r1_smi, r2_smiles=r2_smi, series_id=sid)
     if pd.isna(score) or math.isnan(score):
         return float("nan")
     return float(score)
+
+
+def _prefetch_scores(
+    evaluator,
+    items: List[Tuple[str, str, str]],
+    cache: Dict[Tuple[str, str, str], float],
+) -> float:
+    """
+    Score a batch of products in one evaluator call, into `cache`.
+
+    This is what makes real placement affordable: placing a batch parallelises
+    across cores, while placing one product at a time does not. Returns the
+    seconds spent scoring, so the caller can keep the timing breakdown honest.
+
+    On any failure the cache is left untouched and _safe_evaluate falls back to
+    scoring product by product, so batching can change throughput but never
+    results.
+    """
+    pending = [it for it in items if it not in cache]
+    if not pending:
+        return 0.0
+    t0 = time.perf_counter()
+    try:
+        scores = evaluator.evaluate_batch(pending)
+    except Exception as exc:
+        logger.warning(
+            "evaluate_batch failed (%s); falling back to per-product scoring.", exc
+        )
+        return time.perf_counter() - t0
+    elapsed = time.perf_counter() - t0
+    if len(scores) != len(pending):
+        logger.warning(
+            "evaluate_batch returned %d scores for %d products; falling back to "
+            "per-product scoring.",
+            len(scores),
+            len(pending),
+        )
+        return elapsed
+    for it, score in zip(pending, scores):
+        cache[it] = score
+    return elapsed
 
 
 def _load_reagent_lists_from_reactant_json(series_cfg: Dict[str, Any]) -> Optional[List[List[str]]]:
@@ -783,6 +835,10 @@ def run_surrogate_al_pipeline(config_path: str):
     # Timing accumulators for scoring/training/inference breakdown.
     eval_durations: List[float] = []   # time in evaluator calls (scoring)
 
+    # Scores batched ahead of _append_evaluated by _prefetch_scores. Entries are
+    # popped as they are consumed, so this holds at most one round's batch.
+    batch_score_cache: Dict[Tuple[str, str, str], float] = {}
+
     def _append_evaluated(
         sid: str,
         r1_smi: str,
@@ -807,7 +863,9 @@ def run_surrogate_al_pipeline(config_path: str):
             return
 
         _eval_t0 = time.perf_counter()
-        observed_score = _safe_evaluate(evaluator, r1_smi, r2_smi, sid)
+        observed_score = _safe_evaluate(
+            evaluator, r1_smi, r2_smi, sid, cache=batch_score_cache
+        )
         eval_durations.append(time.perf_counter() - _eval_t0)
         evaluation_failed = pd.isna(observed_score) or math.isnan(observed_score)
 
@@ -875,6 +933,25 @@ def run_surrogate_al_pipeline(config_path: str):
             random.shuffle(r2_list)
             r1_col = (r1_list * math.ceil(n / len(r1_list)))[:n]
             r2_col = (r2_list * math.ceil(n / len(r2_list)))[:n]
+
+            # Batch this series' warmup pairs in one evaluator call. The guards
+            # below mirror the scoring loop's, so exactly the products it would
+            # score get batched -- no more, no less.
+            _warmup_budget = max_products - len(evaluated_products)
+            _warmup_pending: List[Tuple[str, str, str]] = []
+            _warmup_seen: set = set()
+            for _r1, _r2 in zip(r1_col, r2_col):
+                if len(_warmup_pending) >= _warmup_budget:
+                    break
+                _key = (sid, _r1, _r2)
+                if _key in evaluated_keys or _key in _warmup_seen:
+                    continue
+                _warmup_seen.add(_key)
+                _warmup_pending.append((_r1, _r2, sid))
+            eval_durations.append(
+                _prefetch_scores(evaluator, _warmup_pending, batch_score_cache)
+            )
+
             for r1_smi, r2_smi in zip(r1_col, r2_col):
                 if len(evaluated_products) >= max_products:
                     break
@@ -1344,6 +1421,13 @@ def run_surrogate_al_pipeline(config_path: str):
         round_timing["acquisition_end"] = datetime.now().isoformat()
         round_timing["scoring_start"] = datetime.now().isoformat()
         _eval_count_before = len(eval_durations)
+        eval_durations.append(
+            _prefetch_scores(
+                evaluator,
+                [(c["r1"], c["r2"], c["series_id"]) for c in m_new],
+                batch_score_cache,
+            )
+        )
         for cand in m_new:
             _append_evaluated(
                 sid=cand["series_id"],

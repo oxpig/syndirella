@@ -11,7 +11,7 @@ import os
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Union, Dict, Any, Optional
+from typing import Union, Dict, Any, Optional, List, Tuple
 import numpy as np
 import pandas as pd
 
@@ -100,7 +100,28 @@ class Evaluator(ABC):
             Score as float (or np.nan if evaluation fails)
         """
         pass
-    
+
+    def evaluate_batch(self, items: List[Tuple[str, str, str]]) -> List[float]:
+        """
+        Score a batch of (r1_smiles, r2_smiles, series_id) triples.
+
+        The default implementation loops over evaluate(), so every evaluator
+        works unchanged and lookup-backed evaluators stay bit-identical to the
+        unbatched path. Override this where scoring a batch is cheaper than
+        scoring its members one at a time -- most importantly where scoring
+        means placing molecules, which parallelises across cores.
+
+        Args:
+            items: (r1_smiles, r2_smiles, series_id) triples to score.
+
+        Returns:
+            One score per item, in the order given.
+        """
+        return [
+            self.evaluate(pd.Series(), r1_smiles=r1, r2_smiles=r2, series_id=sid)
+            for r1, r2, sid in items
+        ]
+
     @property
     @abstractmethod
     def counter(self) -> int:
