@@ -34,6 +34,41 @@ def check_csv(csv_path: str) -> None:
 
 
 
+def check_single_row_csv(csv_path: str) -> pd.Series:
+    """
+    Validate that CSV has exactly one row and return that row.
+    
+    This function is used for commands that require a single-row CSV input,
+    such as the run-ts command.
+    
+    Args:
+        csv_path: Path to CSV file
+        
+    Returns:
+        pd.Series: The single row from the CSV
+        
+    Raises:
+        FileNotFoundError: If CSV file doesn't exist
+        ValueError: If CSV doesn't have required columns or doesn't have exactly one row
+    """
+    # First check CSV exists and has required columns
+    check_csv(csv_path)
+    
+    # Load CSV
+    df = pd.read_csv(csv_path)
+    
+    # Validate exactly one row
+    if len(df) == 0:
+        logger.critical("Input CSV must contain at least one row.")
+        raise ValueError("Input CSV must contain at least one row.")
+    if len(df) > 1:
+        logger.critical(f"Input CSV must contain exactly one row for this command. Found {len(df)} rows.")
+        raise ValueError(f"Input CSV must contain exactly one row for this command. Found {len(df)} rows.")
+    
+    # Return the single row
+    return df.iloc[0]
+
+
 def check_template_paths(template_dir: str, csv_path: str) -> Set[str]:
     """
     Get the exact template paths, checking that they exist in the template directory.
@@ -191,6 +226,31 @@ def get_exact_hit_names(row: pd.Series, hits_path: str) -> List[str]:
                            f"Please check that the hit name exists in the SDF file.")
     
     return hit_names
+
+
+def validate_template_path_is_file(template_path: str) -> None:
+    """
+    Ensure template_path is a file path, not PDB file content.
+    Avoids OSError "No such file: 'TITLE...'" when PDB content is passed as path (e.g. after pickle in workers).
+    """
+    if not template_path or not isinstance(template_path, str):
+        raise ValueError("template_path must be a non-empty string path to a .pdb file.")
+    s = template_path.strip()
+    if "\n" in template_path or len(s) > 500:
+        logger.critical(
+            "template_path looks like PDB file content (contains newline or very long). "
+            "It must be a path to a .pdb file (e.g. /path/to/template_apo-desolv.pdb), not the file contents."
+        )
+        raise ValueError("template_path must be a file path, not PDB content")
+    if s.startswith(("TITLE", "REMARK", "ATOM", "EXPDTA", "HEADER")):
+        logger.critical(
+            "template_path looks like PDB file content (starts with PDB record type). "
+            "It must be a path to a .pdb file (e.g. /path/to/template_apo-desolv.pdb), not the file contents."
+        )
+        raise ValueError("template_path must be a file path, not PDB content")
+    if not os.path.isfile(template_path):
+        logger.critical(f"Template path is not an existing file: {template_path}")
+        raise FileNotFoundError(f"Template path is not an existing file: {template_path}")
 
 
 def get_template_path(template_dir: str, template: str) -> str:

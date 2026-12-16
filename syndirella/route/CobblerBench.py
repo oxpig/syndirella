@@ -6,8 +6,9 @@ This module contains the CobblerBench class. One instance is made for each step.
 """
 
 import logging
-from typing import (List, Tuple)
+from typing import (List, Tuple, Optional, Dict)
 
+import pandas as pd
 from rdkit import Chem
 
 from .Library import Library
@@ -40,7 +41,8 @@ class CobblerBench:
                  route_uuid: str,
                  elab_single_reactant_int: int | None = None,
                  db_search_tool: DatabaseSearchTool = DEFAULT_DATABASE_SEARCH_TOOL,
-                 reference_db: str | None = None):
+                 reference_db: str | None = None,
+                 reagent_dataframes: Optional[Dict[int, pd.DataFrame]] = None):
         self.product: Chem.Mol = Chem.MolFromSmiles(scaffold)
         self.reaction_name: str = reaction_name
         self.reactant_smiles: Tuple[str] | str = reactant_smiles
@@ -58,6 +60,7 @@ class CobblerBench:
         self.current_step: int = current_step
         self.route_uuid: str = route_uuid
         self.reference_db: str | None = reference_db
+        self.reagent_dataframes: Optional[Dict[int, pd.DataFrame]] = reagent_dataframes
         
         self.reaction: Reaction = None
         self.library = None
@@ -143,6 +146,7 @@ class CobblerBench:
             elab_single_reactant_int=self.elab_single_reactant_int,
             elab_single_reactant=self.elab_single_reactant,
             reference_db=self.reference_db,
+            reagent_dataframes=self.reagent_dataframes,
         )
         self.library.create_library()
         return self.library
