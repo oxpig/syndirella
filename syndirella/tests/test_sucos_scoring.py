@@ -12,18 +12,23 @@ scoring call itself is exercised with a stub, because the real binary is not a
 dependency and will not be on a test machine.
 """
 
+import math
 import os
+import shutil
 import stat
+import sys
 import tempfile
 import types
 import unittest
 from unittest import mock
 
 import numpy as np
+from rdkit import Chem
+from rdkit.Chem import AllChem
 from rdkit.Chem.FeatMaps import FeatMaps
 
 from syndirella.sampling_methods import gnina, sucos
-from syndirella.sampling_methods.evaluators import SucosEvaluator
+from syndirella.sampling_methods.evaluators import SucosEvaluator, SucosCnnVsEvaluator
 from syndirella.sampling_methods.ts.pipeline_integration import build_placement_evaluator_arg
 
 HITS_PATH = os.path.join(
@@ -458,6 +463,157 @@ class TestBatchPreparationIsUsed(unittest.TestCase):
             scored = placement.score_placements(frame, _Plain())
 
         self.assertEqual(scored, [(0, 0.25)])
+
+
+# A stand-in for the GNINA binary. It writes the same SDF fields real GNINA
+# writes on its SDF output path, including CNN_VS = CNNaffinity * CNNscore
+# exactly as gninasrc/lib/result_info.cpp does. The numbers are deterministic
+# nonsense: what is under test is Syndirella's plumbing, not GNINA's network.
+_FAKE_GNINA = """import hashlib, os, sys
+from rdkit import Chem
+a = sys.argv[1:]
+def opt(f):
+    return a[a.index(f) + 1] if f in a else None
+assert "--score_only" in a, "expected --score_only"
+out = opt("-o")
+assert out.endswith(".sdf"), "CNN_VS is only written on the SDF output path"
+drop = os.environ.get("FAKE_GNINA_DROP", "").split(",")
+w = Chem.SDWriter(out)
+for mol in Chem.SDMolSupplier(opt("-l"), sanitize=False, removeHs=False):
+    if mol is None:
+        continue
+    name = mol.GetProp("_Name") if mol.HasProp("_Name") else ""
+    if name in drop:
+        continue
+    conf = mol.GetConformer()
+    key = ";".join(
+        "%d:%.3f,%.3f,%.3f" % (
+            atom.GetAtomicNum(),
+            conf.GetAtomPosition(atom.GetIdx()).x,
+            conf.GetAtomPosition(atom.GetIdx()).y,
+            conf.GetAtomPosition(atom.GetIdx()).z,
+        )
+        for atom in mol.GetAtoms()
+    )
+    h = int(hashlib.sha256(key.encode()).hexdigest(), 16)
+    score = 0.05 + (h % 9000) / 10000.0
+    affinity = 3.0 + ((h >> 20) % 5000) / 1000.0
+    mol.SetProp("CNNscore", "%.10f" % score)
+    mol.SetProp("CNNaffinity", "%.10f" % affinity)
+    mol.SetProp("CNN_VS", "%.10f" % (affinity * score))
+    w.write(mol)
+w.close()
+"""
+
+
+def _write_fake_gnina(tmpdir):
+    """Put an executable stand-in for GNINA in tmpdir and return its path."""
+    script = os.path.join(tmpdir, "fake_gnina.py")
+    with open(script, "w") as fh:
+        fh.write(_FAKE_GNINA)
+    exe = os.path.join(tmpdir, "gnina")
+    with open(exe, "w") as fh:
+        fh.write("#!/bin/sh\nexec %s -I %s \"$@\"\n" % (sys.executable, script))
+    os.chmod(exe, os.stat(exe).st_mode | stat.S_IEXEC)
+    return exe
+
+
+def _write_pose(path, smiles="CCOC(=O)c1cc(NC(=O)CC#N)n(C)n1"):
+    """Write a real 3D pose to path, so tests exercise genuine mol files."""
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    AllChem.EmbedMolecule(mol, randomSeed=0xC0FFEE)
+    Chem.MolToMolFile(mol, path)
+    return path
+
+
+class TestGninaRunsAsASubprocess(unittest.TestCase):
+    """The real subprocess and SDF round trip, which mocked tests never reach.
+
+    score_cnn_vs renames every pose to an index tag before handing it to GNINA,
+    so that output molecules map back to input paths even when GNINA reorders or
+    drops some. That renaming, the SDF write, and the CNN_VS parse are only
+    tested by actually running a binary.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.exe = _write_fake_gnina(self.tmp)
+        self.receptor = os.path.join(self.tmp, "receptor.pdb")
+        with open(self.receptor, "w") as fh:
+            fh.write("ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00\nEND\n")
+        self.poses = [
+            _write_pose(os.path.join(self.tmp, "pose_%d.mol" % i), smi)
+            for i, smi in enumerate(
+                ["CCOC(=O)c1cc(NC(=O)CC#N)n(C)n1", "CCOC(=O)c1cc(NC(=O)C)n(C)n1", "c1ccccc1C(=O)NC"]
+            )
+        ]
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_every_pose_comes_back_with_a_cnn_vs(self):
+        scores = gnina.score_cnn_vs(self.poses, self.receptor, gnina_path=self.exe)
+        self.assertEqual(set(scores), set(self.poses))
+        for value in scores.values():
+            self.assertGreater(value, 0.0)
+
+    def test_scores_map_back_to_the_right_pose(self):
+        """Each pose must keep its own score, not a neighbour's."""
+        first = gnina.score_cnn_vs(self.poses, self.receptor, gnina_path=self.exe)
+        # Reversing the input order must not permute the scores.
+        second = gnina.score_cnn_vs(list(reversed(self.poses)), self.receptor,
+                                    gnina_path=self.exe)
+        for path in self.poses:
+            self.assertAlmostEqual(first[path], second[path], places=9)
+        self.assertEqual(len(set(round(v, 9) for v in first.values())), len(self.poses))
+
+    def test_a_pose_gnina_drops_is_absent_rather_than_zero(self):
+        with mock.patch.dict(os.environ, {"FAKE_GNINA_DROP": "syndirella_0"}):
+            scores = gnina.score_cnn_vs(self.poses, self.receptor, gnina_path=self.exe)
+        self.assertNotIn(self.poses[0], scores)
+        self.assertEqual(set(scores), set(self.poses[1:]))
+
+    def test_the_product_is_sucos_times_cnn_vs(self):
+        """The preprint's objective, end to end through a real binary."""
+        sucos_only = SucosEvaluator({"hits_path": HITS_PATH, "hits_names": HIT_NAMES})
+        cnn_vs = gnina.score_cnn_vs(self.poses, self.receptor, gnina_path=self.exe)
+
+        with mock.patch.dict(os.environ, {"GNINA_PATH": self.exe}):
+            product = SucosCnnVsEvaluator({
+                "hits_path": HITS_PATH, "hits_names": HIT_NAMES,
+                "template_path": self.receptor,
+            })
+            product.prepare_batch(self.poses)
+            for path in self.poses:
+                self.assertAlmostEqual(
+                    product.evaluate(path),
+                    sucos_only.evaluate(path) * cnn_vs[path],
+                    places=9,
+                )
+
+    def test_a_dropped_pose_scores_nan_and_spares_the_rest(self):
+        with mock.patch.dict(os.environ, {"GNINA_PATH": self.exe,
+                                          "FAKE_GNINA_DROP": "syndirella_0"}):
+            product = SucosCnnVsEvaluator({
+                "hits_path": HITS_PATH, "hits_names": HIT_NAMES,
+                "template_path": self.receptor,
+            })
+            product.prepare_batch(self.poses)
+            values = [product.evaluate(p) for p in self.poses]
+        self.assertTrue(math.isnan(values[0]))
+        for value in values[1:]:
+            self.assertTrue(math.isfinite(value))
+            self.assertGreaterEqual(value, 0.0)
+
+    def test_cnn_vs_is_read_only_from_an_sdf_output(self):
+        """The stub asserts it; this pins that Syndirella asks for SDF.
+
+        GNINA writes CNN_VS only on its SDF output path -- the openbabel
+        conversion path drops the field -- so asking for any other output
+        format would silently lose the whole CNN term.
+        """
+        scores = gnina.score_cnn_vs(self.poses, self.receptor, gnina_path=self.exe)
+        self.assertEqual(len(scores), len(self.poses))
 
 
 if __name__ == "__main__":
