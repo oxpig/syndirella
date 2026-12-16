@@ -59,7 +59,7 @@ class PipelineConfig:
     
     # TS/RWS settings
     use_ts_rws: bool = False
-    ts_rws_method: str = 'ts'  # only 'ts' is dispatched from the pipeline
+    ts_rws_method: str = 'ts'  # 'ts' or 'surrogate_al'
     ts_rws_num_iterations: int = 1000
     ts_rws_num_warmup: int = 5
     ts_rws_score_metric: str = '∆G_bound'  # '∆∆G', '∆G_bound', '∆G_unbound', 'comRMSD', 'num_successful', 'percent_successful'
@@ -109,20 +109,37 @@ class PipelineConfig:
                 # A config with 'max_products_to_evaluate' and no 'num_ts_iterations' is a
                 # surrogate active-learning config, which the pipeline cannot yet dispatch.
                 if self.ts_config_dict:
+                    # An explicit sampling_method settles it; the heuristics below
+                    # are only for configs that predate the key.
+                    sampling_block = self.ts_config_dict.get('sampling', {})
+                    if not isinstance(sampling_block, dict):
+                        sampling_block = {}
+                    declared_method = sampling_block.get(
+                        'method', self.ts_config_dict.get('sampling_method'))
+
                     has_ts_fields = 'num_ts_iterations' in self.ts_config_dict
                     has_surrogate_fields = 'max_products_to_evaluate' in self.ts_config_dict and 'num_ts_iterations' not in self.ts_config_dict
                     has_evaluator = 'evaluator_class_name' in self.ts_config_dict
 
-                    if has_ts_fields or has_surrogate_fields or has_evaluator:
+                    if declared_method in ('surrogate_al', 'surrogate-al'):
+                        self.use_ts_rws = True
+                        self.ts_rws_method = 'surrogate_al'
+                        logger.info("Reactant-space sampling enabled - config declares sampling_method=surrogate_al")
+                    elif declared_method == 'ts':
+                        self.use_ts_rws = True
+                        self.ts_rws_method = 'ts'
+                        logger.info("Reactant-space sampling enabled - config declares sampling_method=ts")
+                    elif has_ts_fields or has_surrogate_fields or has_evaluator:
                         self.use_ts_rws = True
                         if has_ts_fields:
                             logger.info("Reactant-space sampling automatically enabled - detected tabular-TS config (has 'num_ts_iterations')")
                             self.ts_rws_method = 'ts'
                         elif has_surrogate_fields:
-                            logger.warning(
-                                "Config has 'max_products_to_evaluate' and no 'num_ts_iterations', which is a surrogate "
-                                "active-learning config. The pipeline cannot dispatch surrogate AL yet; use "
-                                "'syndirella run-surrogate-al --config' instead.")
+                            # 'max_products_to_evaluate' without 'num_ts_iterations' is
+                            # the shape of a surrogate config. Before this was wired it
+                            # was misread as RWS; now it dispatches surrogate AL.
+                            logger.info("Reactant-space sampling automatically enabled - detected surrogate config (has 'max_products_to_evaluate')")
+                            self.ts_rws_method = 'surrogate_al'
                         else:
                             logger.info("Reactant-space sampling automatically enabled due to evaluator_class_name in config")
                 

@@ -566,7 +566,15 @@ def _run_isolated_independent_series(config: Dict[str, Any], config_path: str) -
     logger.info("Isolated independent runs complete. Wrote merged results to %s", merged_results_path)
 
 
-def run_surrogate_al_pipeline(config_path: str):
+def run_surrogate_al_pipeline(config_path: str, evaluator=None):
+    """
+    Run the surrogate active-learning loop from a config file.
+
+    `evaluator`, when given, is used instead of constructing one from
+    evaluator_class_name. The pipeline passes a live PlacementEvaluator this
+    way: it holds RDKit molecules and scaffold placements, which have no JSON
+    representation to put in a config file.
+    """
     pipeline_t0 = time.perf_counter()
 
     with open(config_path, "r", encoding="utf-8") as f:
@@ -619,7 +627,14 @@ def run_surrogate_al_pipeline(config_path: str):
             _merge_series_loss_csvs(config["series"], output_dir, loss_csv_path)
         return
 
-    evaluator = load_evaluator(config["evaluator_class_name"], config["evaluator_arg"])
+    if evaluator is None:
+        evaluator = load_evaluator(config["evaluator_class_name"], config["evaluator_arg"])
+    else:
+        logger.info(
+            "Using the evaluator supplied by the caller (%s); "
+            "evaluator_class_name in the config is recorded but not used.",
+            type(evaluator).__name__,
+        )
 
     logger.info(
         "Starting surrogate_al pipeline in %s mode with surrogate_model=%s",
