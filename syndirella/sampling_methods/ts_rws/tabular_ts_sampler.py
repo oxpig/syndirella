@@ -3,7 +3,7 @@
 Tabular Thompson Sampling sampler.
 
 Implements true Thompson Sampling (argmax of sampled Normal posteriors) with:
-  - Matrix-based warmup identical to RWSSampler.warm_up()
+  - Matrix-based warmup, shared with the other samplers
   - Serial, one-evaluation-per-cycle search (no batch accumulation)
   - Normal-Normal conjugate Bayesian updates via TabularTSReagent
   - Incremental CSV output compatible with make_presentation_figures_13may.py
@@ -102,7 +102,7 @@ class TabularTSSampler:
     """
     True (tabular) Thompson Sampling sampler for combinatorial reagent libraries.
 
-    Warmup uses the same matrix-based parallel pairing as RWSSampler so that
+    Warmup uses the same matrix-based parallel pairing as the other samplers so that
     every reagent is evaluated at least once per warmup trial.
 
     Search is strictly serial: one reagent pair is selected per cycle by taking
@@ -217,7 +217,7 @@ class TabularTSSampler:
         return score, rmsd
 
     # ──────────────────────────────────────────────────────────────────────────
-    # Warm-up (matrix-based, same layout as RWSSampler.warm_up)
+    # Warm-up (matrix-based, same layout as the other samplers)
     # ──────────────────────────────────────────────────────────────────────────
 
     def warm_up(
@@ -228,7 +228,7 @@ class TabularTSSampler:
     ) -> int:
         """
         Warm-up phase: pair every reagent with random partners using the same
-        shuffled-matrix approach as RWSSampler.warm_up().
+        shuffled-matrix approach as the other samplers.
 
         Each pair is evaluated once; scores accumulate in reagent.initial_scores.
         After all pairs are evaluated, global prior statistics are computed and

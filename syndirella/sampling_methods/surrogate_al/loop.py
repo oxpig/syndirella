@@ -1236,9 +1236,9 @@ def run_surrogate_al_pipeline(config_path: str):
                         # schedule (exponential / linear / cosine).
                         #   • Large γ_t  → near-uniform sampling  (exploration)
                         #   • Small γ_t  → argmax  (exploitation)
-                        # This is the same temperature schedule used by RWSSampler in
-                        # rws_sampling.py (compute_cooling_gamma / compute_roulette_probabilities)
-                        # applied here round-by-round to the FFNN-MVE TS-sampled scores.
+                        # This is the temperature schedule implemented by
+                        # compute_cooling_gamma / compute_roulette_probabilities, applied
+                        # here round-by-round to the FFNN-MVE TS-sampled scores.
                         gamma_t = compute_cooling_gamma(
                             cycle_idx=round_idx - 1,
                             total_cycles=max_rounds,

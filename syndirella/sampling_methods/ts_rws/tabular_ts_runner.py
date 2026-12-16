@@ -3,7 +3,7 @@
 Tabular Thompson Sampling runner.
 
 Provides run_tabular_ts_standalone(), which mirrors the structure of
-run_rws_standalone() in rws_runner.py:
+the standalone runners in this package:
   - Multi-series isolation (each series runs as an independent sub-invocation)
   - Per-series CSV normalisation (r1, r2, phase, step) compatible with
     make_presentation_figures_13may.py
@@ -94,7 +94,7 @@ def _hardware_stats() -> Dict[str, Any]:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Evaluator factory (reuses the same pattern as rws_main.run_rws_pipeline)
+# Evaluator factory (same pattern as the other standalone runners)
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _build_evaluator(evaluator_class_name: str, evaluator_arg: Dict[str, Any]):
@@ -212,7 +212,7 @@ def _load_reagent_lists_from_series_cfg(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# CSV normalisation (matches rws_runner.py convention)
+# CSV normalisation (shared convention across the standalone runners)
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _normalize_ts_csv(df: pd.DataFrame, series_id: str) -> pd.DataFrame:

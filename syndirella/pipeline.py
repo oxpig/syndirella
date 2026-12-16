@@ -59,7 +59,7 @@ class PipelineConfig:
     
     # TS/RWS settings
     use_ts_rws: bool = False
-    ts_rws_method: str = 'ts'  # 'ts', 'rws', or 'cooling_rws'
+    ts_rws_method: str = 'ts'  # only 'ts' is dispatched from the pipeline
     ts_rws_num_iterations: int = 1000
     ts_rws_num_warmup: int = 5
     ts_rws_score_metric: str = '∆G_bound'  # '∆∆G', '∆G_bound', '∆G_unbound', 'comRMSD', 'num_successful', 'percent_successful'
@@ -104,33 +104,27 @@ class PipelineConfig:
                 with open(self.ts_config_path, 'r') as f:
                     self.ts_config_dict = json.load(f)
                 
-                # Auto-enable TS/RWS if config file is provided and contains TS/RWS config fields
-                # Detect TS config by 'num_ts_iterations' key
-                # Detect cooling-RWS by sampling.method/sampling_method == cooling_rws
-                # Detect RWS config by 'max_products_to_evaluate' key (and no 'num_ts_iterations')
+                # Auto-enable reactant-space sampling if the config carries its fields.
+                # Detect a tabular-TS config by 'num_ts_iterations'.
+                # A config with 'max_products_to_evaluate' and no 'num_ts_iterations' is a
+                # surrogate active-learning config, which the pipeline cannot yet dispatch.
                 if self.ts_config_dict:
                     has_ts_fields = 'num_ts_iterations' in self.ts_config_dict
-                    has_rws_fields = 'max_products_to_evaluate' in self.ts_config_dict and 'num_ts_iterations' not in self.ts_config_dict
+                    has_surrogate_fields = 'max_products_to_evaluate' in self.ts_config_dict and 'num_ts_iterations' not in self.ts_config_dict
                     has_evaluator = 'evaluator_class_name' in self.ts_config_dict
-                    sampling_block = self.ts_config_dict.get('sampling', {})
-                    if not isinstance(sampling_block, dict):
-                        sampling_block = {}
-                    sampling_method = sampling_block.get('method', self.ts_config_dict.get('sampling_method'))
-                    has_cooling_rws = sampling_method == 'cooling_rws'
-                    
-                    if has_ts_fields or has_rws_fields or has_evaluator or has_cooling_rws:
+
+                    if has_ts_fields or has_surrogate_fields or has_evaluator:
                         self.use_ts_rws = True
                         if has_ts_fields:
-                            logger.info(f"TS/RWS automatically enabled - detected TS config (has 'num_ts_iterations')")
+                            logger.info("Reactant-space sampling automatically enabled - detected tabular-TS config (has 'num_ts_iterations')")
                             self.ts_rws_method = 'ts'
-                        elif has_cooling_rws:
-                            logger.info("TS/RWS automatically enabled - detected cooling_rws sampling method")
-                            self.ts_rws_method = 'cooling_rws'
-                        elif has_rws_fields:
-                            logger.info(f"TS/RWS automatically enabled - detected RWS config (has 'max_products_to_evaluate')")
-                            self.ts_rws_method = 'rws'
+                        elif has_surrogate_fields:
+                            logger.warning(
+                                "Config has 'max_products_to_evaluate' and no 'num_ts_iterations', which is a surrogate "
+                                "active-learning config. The pipeline cannot dispatch surrogate AL yet; use "
+                                "'syndirella run-surrogate-al --config' instead.")
                         else:
-                            logger.info(f"TS/RWS automatically enabled due to evaluator_class_name in config")
+                            logger.info("Reactant-space sampling automatically enabled due to evaluator_class_name in config")
                 
                 # Validate TS_2025 config structure
                 if self.ts_config_dict:

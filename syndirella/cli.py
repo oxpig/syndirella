@@ -182,21 +182,6 @@ def config_parser(syndirella_base_path: str):
     run_ts_parser.add_argument('--hits_path', type=str, required=True, help="Absolute path to hits SDF file for placements.")
     run_ts_parser.add_argument('-o', '--output', type=str, required=True, help="Output directory for TS results.")
     
-    run_rws_parser = subparsers.add_parser('run-rws',
-                                         help='Run standalone Roulette Wheel Selection iterations',
-                                         description='Run RWS sampling iterations independently using a RWS config file. Input CSV must contain exactly one row.')
-    run_rws_parser.add_argument('--rws_config', type=str, required=True, help="Path to RWS configuration JSON file.")
-    run_rws_parser.add_argument('-i', '--input', type=str, required=False, default=None,
-                        help="Input CSV file path (must contain exactly one row). Can also be set in config as 'input_csv'.")
-    run_rws_parser.add_argument('-t', '--templates', type=str, required=False, default=None,
-                        help="Path to directory containing template PDB file(s). Can also be set in config as 'templates'.")
-    run_rws_parser.add_argument('--hits_path', type=str, required=False, default=None,
-                        help="Path to hits SDF file for placements. Can also be set in config as 'hits_path'.")
-    run_rws_parser.add_argument('-o', '--output', type=str, required=False, default=None,
-                        help="Output directory for RWS results. Can also be set in config as 'output'.")
-    run_rws_parser.add_argument('--resume', action='store_true',
-                        help="Resume from checkpoint if present in output dir; do not clear output directory.")
-
     run_tabular_ts_parser = subparsers.add_parser(
         'run-tabular-ts',
         help='Run standalone tabular Thompson Sampling iterations (lookup-only)',
@@ -341,8 +326,8 @@ def run_ts_command(settings: Dict[str, Any]):
     
     # Validate it's a TS config (has num_ts_iterations, not max_products_to_evaluate)
     if 'max_products_to_evaluate' in ts_config and 'num_ts_iterations' not in ts_config:
-        logging.error(f"Config file appears to be an RWS config (has 'max_products_to_evaluate'), not a TS config. Use 'run-rws' command instead.")
-        raise ValueError("Config file is an RWS config, not a TS config")
+        logging.error("Config file has 'max_products_to_evaluate' and no 'num_ts_iterations', so it is not a tabular-TS config. Use 'run-surrogate-al' instead.")
+        raise ValueError("Config file is not a tabular-TS config")
     
     # Run TS standalone
     run_ts_standalone(
@@ -353,123 +338,6 @@ def run_ts_command(settings: Dict[str, Any]):
         output_dir=settings['output'],
         ts_config=ts_config,
         input_csv_row=row  # Pass the CSV row to extract base reactants
-    )
-
-
-def run_rws_command(settings: Dict[str, Any]):
-    """Run the standalone RWS command."""
-    from syndirella.utils import check_inputs
-    from syndirella.sampling_methods.ts_rws.rws_runner import run_rws_standalone
-    import json
-    from pathlib import Path
-
-    # Load RWS config first so we can use input_csv, templates, hits_path from config if not on CLI
-    rws_config_path = settings['rws_config']
-    if not os.path.exists(rws_config_path):
-        logging.error(f"RWS config file not found: {rws_config_path}")
-        raise FileNotFoundError(f"RWS config file not found: {rws_config_path}")
-
-    with open(rws_config_path, 'r') as f:
-        rws_config = json.load(f)
-
-    config_dir = Path(rws_config_path).resolve().parent
-
-    # Resolve input, templates, hits_path: CLI overrides config; resolve relative paths from config file dir
-    def resolve_path(value, name):
-        if value is None or value == "":
-            return None
-        p = Path(value)
-        if not p.is_absolute():
-            p = (config_dir / p).resolve()
-        return str(p)
-
-    input_path = settings.get('input') or rws_config.get('input_csv') or rws_config.get('input')
-    input_path = resolve_path(input_path, 'input')
-    templates_path = settings.get('templates') or rws_config.get('templates')
-    templates_path = resolve_path(templates_path, 'templates')
-    hits_path = settings.get('hits_path') or rws_config.get('hits_path')
-    hits_path = resolve_path(hits_path, 'hits_path')
-
-    # Lookup-only evaluators (e.g. DatabaseLookupEvaluator) score from a parquet
-    # table and never invoke Fragmenstein, so input_csv / templates / hits_path
-    # are not required.  scaffold_smiles can be supplied directly in the config.
-    _evaluator_cls = rws_config.get('evaluator_class_name', '')
-    _is_lookup_only = _evaluator_cls in ('DatabaseLookupEvaluator', 'DatabaseLookup')
-
-    row = None
-    scaffold_smiles = None
-    hits_names = []
-    template_path = None
-
-    if input_path:
-        # Full CSV-based path: extract scaffold, hits, template from the CSV row.
-        row = check_inputs.check_single_row_csv(input_path)
-        scaffold_smiles = row['smiles']
-        if hits_path:
-            hits_names = check_inputs.get_exact_hit_names(row, hits_path)
-        if not _is_lookup_only:
-            if not hits_path:
-                logging.error("Hits path is required. Set --hits_path or 'hits_path' in the RWS config file.")
-                raise ValueError("Hits path is required")
-            if not templates_path:
-                logging.error("Templates path is required. Set --templates or 'templates' in the RWS config file.")
-                raise ValueError("Templates path is required")
-            template_name = row.get('template', None)
-            if not template_name:
-                logging.error("CSV must contain 'template' column.")
-                raise ValueError("CSV must contain 'template' column.")
-            template_path = check_inputs.get_template_path(templates_path, template_name)
-            check_inputs.check_apo_template(template_path)
-            check_inputs.validate_template_path_is_file(template_path)
-    elif _is_lookup_only:
-        # Lookup-only mode: no Fragmenstein paths needed.
-        # scaffold_smiles may be at the top level OR inside each series entry.
-        scaffold_smiles = rws_config.get('scaffold_smiles')
-        series_list = rws_config.get('series', [])
-        _all_series_have_scaffold = (
-            isinstance(series_list, list)
-            and len(series_list) > 0
-            and all(bool(s.get('scaffold_smiles')) for s in series_list)
-        )
-        if not scaffold_smiles and not _all_series_have_scaffold:
-            logging.error(
-                "Lookup-only evaluator with no input CSV: set 'scaffold_smiles' inside each "
-                "series entry in the RWS config file (or provide --input CSV)."
-            )
-            raise ValueError(
-                "scaffold_smiles is required per series entry (or at the top level) in the RWS "
-                "config when no input CSV is provided with a lookup-only evaluator"
-            )
-        hits_path = None
-        templates_path = None
-    else:
-        logging.error("Input CSV path is required. Set --input or 'input_csv' in the RWS config file.")
-        raise ValueError("Input CSV path is required")
-
-    output_dir = settings.get('output') or rws_config.get('output')
-    if not output_dir:
-        logging.error("Output directory is required. Set --output or 'output' in the RWS config file.")
-        raise ValueError("Output directory is required")
-    output_dir = resolve_path(output_dir, 'output')
-
-    # Validate it's an RWS config (has max_products_to_evaluate, not num_ts_iterations)
-    if 'num_ts_iterations' in rws_config and 'max_products_to_evaluate' not in rws_config:
-        logging.error(f"Config file appears to be a TS config (has 'num_ts_iterations'), not an RWS config. Use 'run-ts' command instead.")
-        raise ValueError("Config file is a TS config, not an RWS config")
-
-    if 'max_products_to_evaluate' not in rws_config:
-        logging.warning("Config file does not have 'max_products_to_evaluate' key. Assuming it's an RWS config based on command.")
-
-    # Run RWS standalone
-    run_rws_standalone(
-        scaffold_smiles=scaffold_smiles,
-        hits_names=hits_names,
-        template_path=template_path,
-        hits_path=hits_path,
-        output_dir=output_dir,
-        rws_config=rws_config,
-        input_csv_row=row,
-        resume=settings.get('resume', False),
     )
 
 
@@ -609,17 +477,6 @@ def main():
             tb = traceback.format_exc()
             logging.error(f"An error occurred during TS command execution: {tb}")
             sys.exit(1)
-    elif args.command == 'run-rws':
-        settings = vars(args)
-        try:
-            run_rws_command(settings)
-            logging.info('RWS command execution completed successfully.')
-            sys.exit(0)
-        except Exception as e:
-            tb = traceback.format_exc()
-            logging.error(f"An error occurred during RWS command execution: {tb}")
-            sys.exit(1)
-
     elif args.command == 'run-tabular-ts':
         settings = vars(args)
         try:
