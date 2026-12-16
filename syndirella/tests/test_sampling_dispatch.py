@@ -23,10 +23,7 @@ from syndirella.sampling_methods.ts.pipeline_integration import (
 )
 
 
-def _config_with(tmpdir, payload):
-    path = os.path.join(tmpdir, "ts_config.json")
-    with open(path, "w") as fh:
-        json.dump(payload, fh)
+def _make_config(tmpdir, **overrides):
     from syndirella.constants import RetrosynthesisTool, DatabaseSearchTool
 
     return PipelineConfig(
@@ -40,8 +37,15 @@ def _config_with(tmpdir, payload):
         scaffold_place_num=3,
         retro_tool=list(RetrosynthesisTool)[0],
         db_search_tool=list(DatabaseSearchTool)[0],
-        ts_config_path=path,
+        **overrides,
     )
+
+
+def _config_with(tmpdir, payload):
+    path = os.path.join(tmpdir, "ts_config.json")
+    with open(path, "w") as fh:
+        json.dump(payload, fh)
+    return _make_config(tmpdir, ts_config_path=path)
 
 
 class TestSamplingMethodAutodetect(unittest.TestCase):
@@ -141,3 +145,60 @@ class TestReagentExtraction(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSamplingFlags(unittest.TestCase):
+    """--sampling / --budget must select a method without any config file."""
+
+    def test_surrogate_al_selected_by_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_config(td, sampling="surrogate-al", budget=0.05)
+            self.assertTrue(cfg.use_ts_rws)
+            self.assertEqual(cfg.ts_rws_method, "surrogate_al")
+            self.assertEqual(cfg.ts_config_dict["budget"], 0.05)
+            self.assertEqual(cfg.ts_config_dict["sampling_method"], "surrogate_al")
+
+    def test_ts_selected_by_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_config(td, sampling="ts")
+            self.assertTrue(cfg.use_ts_rws)
+            self.assertEqual(cfg.ts_rws_method, "ts")
+
+    def test_size_leaves_sampling_off(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_config(td, sampling="size")
+            self.assertFalse(cfg.use_ts_rws)
+
+    def test_no_flag_leaves_sampling_off(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertFalse(_make_config(td).use_ts_rws)
+
+    def test_underscore_spelling_accepted(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_config(td, sampling="surrogate_al")
+            self.assertEqual(cfg.ts_rws_method, "surrogate_al")
+
+    def test_unknown_sampling_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                _make_config(td, sampling="tabular-ts")
+
+    def test_budget_must_be_a_fraction(self):
+        with tempfile.TemporaryDirectory() as td:
+            for bad in (0, 1.5, -0.2):
+                with self.assertRaises(ValueError):
+                    _make_config(td, sampling="surrogate-al", budget=bad)
+
+    def test_budget_of_one_is_allowed(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_config(td, sampling="surrogate-al", budget=1.0)
+            self.assertEqual(cfg.ts_config_dict["budget"], 1.0)
+
+    def test_ts_config_overrides_the_flag(self):
+        """--ts_config is the escape hatch for full control and must win."""
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "ts_config.json")
+            with open(path, "w") as fh:
+                json.dump({"num_ts_iterations": 50}, fh)
+            cfg = _make_config(td, ts_config_path=path, sampling="surrogate-al")
+            self.assertEqual(cfg.ts_rws_method, "ts")

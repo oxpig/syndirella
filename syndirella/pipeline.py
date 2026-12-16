@@ -32,6 +32,16 @@ from syndirella.constants import DatabaseSearchTool, RetrosynthesisTool, DEFAULT
 logger = logging.getLogger(__name__)
 
 
+# --sampling values and the pipeline method each selects. 'size' is the historical
+# size-threshold behaviour, so it means "no reactant-space sampling".
+SAMPLING_CHOICES = {
+    'size': None,
+    'ts': 'ts',
+    'surrogate-al': 'surrogate_al',
+    'surrogate_al': 'surrogate_al',
+}
+
+
 @dataclass
 class PipelineConfig:
     """Configuration class for pipeline settings to reduce variable definitions."""
@@ -94,6 +104,10 @@ class PipelineConfig:
     full_enum_reactant_chunk_size: Optional[int] = None
     skip_final_products_csv: bool = False
 
+    # Reactant-space sampling, selectable without a config file (Phase 2d).
+    sampling: Optional[str] = None      # 'size' (default), 'ts' or 'surrogate-al'
+    budget: Optional[float] = None      # fraction of the enumerated space to score
+
     def __post_init__(self):
         if self.additional_columns is None:
             self.additional_columns = ['compound_set']
@@ -143,6 +157,8 @@ class PipelineConfig:
                         else:
                             logger.info("Reactant-space sampling automatically enabled due to evaluator_class_name in config")
                 
+                # --sampling/--budget are resolved below; --ts_config wins.
+
                 # Validate TS_2025 config structure
                 if self.ts_config_dict:
                     # Check for TS config (has num_ts_iterations)
@@ -157,9 +173,9 @@ class PipelineConfig:
                             # Map ts_mode to score_function: "maximize" -> "max", "minimize" -> "min"
                             ts_mode = self.ts_config_dict.get('ts_mode', 'maximize')
                             self.ts_rws_score_function = 'max' if ts_mode == 'maximize' else 'min'
-                    # Check for RWS config (has max_products_to_evaluate)
+                    # Check for a surrogate config (has max_products_to_evaluate)
                     elif 'max_products_to_evaluate' in self.ts_config_dict:
-                        logger.info(f"Loaded RWS configuration (TS_2025 format) from {self.ts_config_path}")
+                        logger.info(f"Loaded surrogate active-learning configuration from {self.ts_config_path}")
                         if 'num_warmup_trials' in self.ts_config_dict:
                             self.ts_rws_num_warmup = self.ts_config_dict.get('num_warmup_trials', self.ts_rws_num_warmup)
                     else:
@@ -170,6 +186,45 @@ class PipelineConfig:
         elif self.ts_config_path:
             logger.warning(f"TS config file not found: {self.ts_config_path}")
         
+        # Resolve --sampling / --budget, so the common case needs no config file.
+        # --ts_config is the escape hatch for full control and wins outright.
+        if self.sampling:
+            choice = str(self.sampling).strip().lower()
+            if choice not in SAMPLING_CHOICES:
+                raise ValueError(
+                    f"--sampling must be one of {sorted(SAMPLING_CHOICES)}, got {self.sampling!r}."
+                )
+            if choice != 'size':
+                if self.ts_config_path:
+                    logger.warning(
+                        "Both --ts_config and --sampling %s were given. The config file wins; "
+                        "--sampling is ignored.", choice
+                    )
+                else:
+                    self.use_ts_rws = True
+                    self.ts_rws_method = SAMPLING_CHOICES[choice]
+                    sampling_cfg = dict(self.ts_config_dict or {})
+                    sampling_cfg['sampling_method'] = SAMPLING_CHOICES[choice]
+                    if self.budget is not None:
+                        sampling_cfg['budget'] = float(self.budget)
+                    self.ts_config_dict = sampling_cfg
+                    logger.info(
+                        "Reactant-space sampling enabled by --sampling %s (budget=%s).",
+                        choice,
+                        f"{float(self.budget):g}" if self.budget is not None else "default",
+                    )
+
+        if self.budget is not None:
+            if not 0 < float(self.budget) <= 1:
+                raise ValueError(
+                    f"--budget is a fraction of the enumerated space and must be in (0, 1], "
+                    f"got {self.budget}."
+                )
+            if not self.sampling or str(self.sampling).lower() == 'size':
+                logger.warning(
+                    "--budget has no effect without --sampling ts or --sampling surrogate-al."
+                )
+
         # Validate reagent files if specified
         if self.r1_file or self.r2_file:
             if not self.manual_routes:
@@ -201,6 +256,8 @@ class PipelineConfig:
                 reference_db=settings.get('reference_db', None),
                 assert_scaffold_intra_geom_flatness=not settings.get('no_assert_scaffold_intra_geom_flatness', False),
                 substructure_check_products=settings.get('substructure_check_products', False),
+                sampling=settings.get('sampling'),
+                budget=settings.get('budget'),
                 use_ts_rws=settings.get('use_ts_rws', False),
                 ts_rws_method=settings.get('ts_rws_method', 'ts'),
                 ts_rws_num_iterations=settings.get('ts_rws_num_iterations', 1000),
@@ -331,6 +388,17 @@ def elaborate_from_cobbler_workshops(cobbler_workshops: List[CobblersWorkshop],
             
             # Check if we should use TS/RWS for single-step routes
             use_ts_rws_for_this_workshop = False
+            if use_ts_rws and workshop.num_steps > 1:
+                # Say so rather than falling back silently: a user who passed
+                # --sampling on a two-step route would otherwise see ordinary
+                # elaboration and conclude the flag was broken.
+                logger.warning(
+                    "Reactant-space sampling applies to single-step routes only, but this "
+                    "route for %s has %d steps. Falling back to normal elaboration for it.",
+                    workshop.scaffold,
+                    workshop.num_steps,
+                )
+
             if use_ts_rws and workshop.num_steps == 1:
                 logger.info(f"Using TS/RWS sampling for single-step route: {workshop.scaffold}")
                 try:
