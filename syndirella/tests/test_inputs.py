@@ -124,9 +124,14 @@ END"""
 
     def test_get_exact_hit_names(self):
         """Test exact hit names retrieval."""
+        # These are the _Name values as they appear in the SDF. The short
+        # Fragalysis codes (Ax0556a) name a *template*, not a hit, and
+        # get_exact_hit_names does no short-to-long resolution: it only checks
+        # membership. Passing short codes here made this test take the same
+        # branch as test_get_exact_hit_names_invalid below.
         row = pd.Series({
-            'hit1': 'Ax0556a',
-            'hit2': 'Ax0450a'
+            'hit1': 'A71EV2A-x0556_A_147_1_A71EV2A-x0526+A+147+1',
+            'hit2': 'A71EV2A-x0450_A_201_1_A71EV2A-x0526+A+147+1'
         })
         
         result = check_inputs.get_exact_hit_names(row, self.hits_path)
@@ -137,7 +142,7 @@ END"""
         """Test exact hit names retrieval with invalid hit name."""
         row = pd.Series({
             'hit1': 'InvalidHitName',
-            'hit2': 'Ax0450a'
+            'hit2': 'A71EV2A-x0450_A_201_1_A71EV2A-x0526+A+147+1'
         })
         
         with self.assertRaises(ValueError) as context:
