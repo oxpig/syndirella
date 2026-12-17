@@ -105,22 +105,45 @@ class AiZynthManager:
         # Check if data already exists
         aizynth_files = glob2.glob(os.path.join(aizynth_dir, '*.onnx'))
         if not aizynth_files:
-            self.logger.info("Downloading AiZynthFinder public data...")
-            try:
-                # Run download_public_data
-                result = subprocess.run(
-                    ['download_public_data', aizynth_dir],
-                    capture_output=True,
-                    text=True,
-                    cwd=aizynth_dir
+            self.logger.info(
+                "No AiZynthFinder models found in %s. Downloading the public data "
+                "(about 780 MB: retrosynthesis, ring-breaker and filter models plus "
+                "the ZINC stock). This happens once.", aizynth_dir
+            )
+            # Run the downloader as a module of *this* interpreter rather than as
+            # a `download_public_data` command. The console script only exists on
+            # PATH once the environment is activated, so `python -m pytest` or any
+            # absolute-path interpreter call would not find it -- while
+            # aizynthfinder itself is importable either way (this module imports
+            # AiZynthFinder at the top), so `-m` always resolves.
+            result = subprocess.run(
+                [sys.executable, '-m', 'aizynthfinder.tools.download_public_data', aizynth_dir],
+                capture_output=True,
+                text=True,
+                cwd=aizynth_dir
+            )
+            if result.returncode != 0:
+                raise AiZynthFinderError(
+                    message=(
+                        f"Failed to download the AiZynthFinder public data into {aizynth_dir} "
+                        f"(exit {result.returncode}). Without the models no retrosynthesis "
+                        f"can run. Download them yourself with "
+                        f"`python -m aizynthfinder.tools.download_public_data {aizynth_dir}`, "
+                        f"or point AIZYNTH_CONFIG_FILE at an existing config.yml.\n"
+                        f"stderr: {result.stderr.strip()}"
+                    )
                 )
-                if result.returncode != 0:
-                    self.logger.error(f"Failed to download AiZynthFinder data: {result.stderr}")
-                    return config_file
-                self.logger.info("AiZynthFinder data downloaded successfully")
-            except FileNotFoundError:
-                self.logger.error("download_public_data command not found. Please install AiZynthFinder properly.")
-                return config_file
+            # A zero exit is not proof the models landed; check before claiming so.
+            aizynth_files = glob2.glob(os.path.join(aizynth_dir, '*.onnx'))
+            if not aizynth_files:
+                raise AiZynthFinderError(
+                    message=(
+                        f"The AiZynthFinder downloader exited 0 but left no .onnx model in "
+                        f"{aizynth_dir}. Retrosynthesis cannot run. Check the directory is "
+                        f"writable and has about 780 MB free."
+                    )
+                )
+            self.logger.info("AiZynthFinder data downloaded successfully")
         
         # Create config file if it doesn't exist
         config_path = os.path.join(aizynth_dir, 'config.yml')

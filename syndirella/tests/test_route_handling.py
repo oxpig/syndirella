@@ -1,8 +1,21 @@
 import logging
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
+
+import importlib
 
 from syndirella.aizynth.AiZynthManager import AiZynthManager
+
+# The package's __init__ rebinds the name AiZynthManager to the *class*, so
+# `import syndirella.aizynth.AiZynthManager as m` hands back the class, not the
+# module. Ask the import system for the module itself.
+aizynth_manager = importlib.import_module('syndirella.aizynth.AiZynthManager')
+from syndirella.utils.error import AiZynthFinderError
 from syndirella.route.Cobbler import Cobbler
 from syndirella.constants import RetrosynthesisTool
 
@@ -36,12 +49,20 @@ def setup_logging(log_level=logging.INFO, log_file=None):
 class TestAiZynthManagerSingle(unittest.TestCase):
     def setUp(self):
         self.logger = setup_logging(log_level=logging.INFO)
+        # These tests export route JSON. They used to write it under bare
+        # relative names, which put four files in the repository root -- and
+        # since the SMILES is the filename, they were easy to mistake for
+        # fixtures rather than output.
+        self.tmp_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_get_for_target(self, target_smiles: str = 'C1CCN(C(=O)NC2CCC2)CC1'):
         # Use the default constructor since we fixed the path issue
         manager = AiZynthManager()
         manager.logger = self.logger
-        output_path = f'{target_smiles}.json'
+        output_path = os.path.join(self.tmp_dir, f'{target_smiles}.json')
         manager.find_routes(target_smiles=target_smiles)
         manager.export_routes_to_dict(routes=manager.routes, output_path=output_path)
         self.assertTrue(os.path.exists(output_path), "json file was not created")
@@ -61,11 +82,11 @@ class TestAiZynthManagerSingle(unittest.TestCase):
                 top_n=5,
                 max_routes_per_cluster=1,
                 save_analysis=True,
-                analysis_output_path=f'{target_smiles}_analysis.json'
+                analysis_output_path=os.path.join(self.tmp_dir, f'{target_smiles}_analysis.json')
             )
             
             # Check that analysis file was created
-            analysis_file = f'{target_smiles}_analysis.json'
+            analysis_file = os.path.join(self.tmp_dir, f'{target_smiles}_analysis.json')
             self.assertTrue(os.path.exists(analysis_file), "Route analysis JSON file was not created")
             
             # Test direct export method
@@ -73,7 +94,7 @@ class TestAiZynthManagerSingle(unittest.TestCase):
                 analysis_data = manager.export_route_analysis_to_json(
                     target_smiles,
                     routes, 
-                    f'{target_smiles}_direct_analysis.json'
+                    os.path.join(self.tmp_dir, f'{target_smiles}_direct_analysis.json')
                 )
                 
                 # Verify analysis data structure
@@ -90,14 +111,14 @@ class TestAiZynthManagerSingle(unittest.TestCase):
                         self.assertIn('reactants', reaction)
                         self.assertIn('reaction_name', reaction)
                 
-                self.assertTrue(os.path.exists(f'{target_smiles}_direct_analysis.json'), 
+                self.assertTrue(os.path.exists(os.path.join(self.tmp_dir, f'{target_smiles}_direct_analysis.json')), 
                               "Direct analysis JSON file was not created")
                 
         except Exception as e:
             # If route search fails, that's okay for testing
             self.logger.warning(f"Route search failed (expected in test environment): {e}")
             # Still test the export method with empty routes
-            analysis_data = manager.export_route_analysis_to_json(target_smiles, [], f'{target_smiles}_empty_analysis.json')
+            analysis_data = manager.export_route_analysis_to_json(target_smiles, [], os.path.join(self.tmp_dir, f'{target_smiles}_empty_analysis.json'))
             self.assertEqual(analysis_data, [])
 
 
@@ -120,3 +141,84 @@ class TestCobbler(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestAiZynthModelSetup(unittest.TestCase):
+    """The model-download step in AiZynthManager._setup_aizynthfinder.
+
+    These call the method unbound, on a stand-in holding only a logger,
+    because that is all the method touches. Building a real AiZynthManager
+    would run the very download under test.
+    """
+
+    class _Stub:
+        def __init__(self):
+            self.logger = logging.getLogger('test_aizynth_setup')
+
+    def test_the_downloader_is_invoked_as_a_module_not_a_bare_command(self):
+        """The console script is only on PATH in an activated environment.
+
+        Invoking `download_public_data` by name made every retrosynthesis test
+        fail under `python -m pytest`, so the call has to go through this
+        interpreter's own `-m`.
+        """
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen['cmd'] = cmd
+            return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+        # No models on the first glob, models on the second: the post-download
+        # check has to see the download as having worked.
+        with patch.object(aizynth_manager.subprocess, 'run', side_effect=fake_run):
+            with patch.object(aizynth_manager.glob2, 'glob',
+                              side_effect=[[], ['uspto_model.onnx']]):
+                with patch.object(aizynth_manager.os.path, 'exists', return_value=True):
+                    AiZynthManager._setup_aizynthfinder(self._Stub(), 'config.yml')
+
+        self.assertEqual(seen['cmd'][0], sys.executable)
+        self.assertEqual(seen['cmd'][1], '-m')
+        self.assertEqual(seen['cmd'][2], 'aizynthfinder.tools.download_public_data')
+
+    def test_a_failed_download_raises_instead_of_returning_a_broken_path(self):
+        """It used to log the failure and hand back the literal 'config.yml'.
+
+        AiZynthFinder then opened that relative to the working directory and
+        died with a FileNotFoundError three frames away, naming a file nobody
+        had asked for and not naming the download at all.
+        """
+        failed = subprocess.CompletedProcess([], 1, stdout='', stderr='network is down')
+        with patch.object(aizynth_manager.subprocess, 'run', return_value=failed):
+            with patch.object(aizynth_manager.glob2, 'glob', return_value=[]):
+                with self.assertRaises(AiZynthFinderError) as ctx:
+                    AiZynthManager._setup_aizynthfinder(self._Stub(), 'config.yml')
+
+        message = str(ctx.exception)
+        self.assertIn('network is down', message)
+        self.assertIn('download_public_data', message)
+
+    def test_a_download_that_exits_zero_but_writes_nothing_also_raises(self):
+        """A zero exit is not proof the models arrived."""
+        ok = subprocess.CompletedProcess([], 0, stdout='', stderr='')
+        with patch.object(aizynth_manager.subprocess, 'run', return_value=ok):
+            # Empty both before and after: the downloader claimed success and
+            # left no .onnx behind.
+            with patch.object(aizynth_manager.glob2, 'glob', return_value=[]):
+                with self.assertRaises(AiZynthFinderError) as ctx:
+                    AiZynthManager._setup_aizynthfinder(self._Stub(), 'config.yml')
+
+        self.assertIn('exited 0', str(ctx.exception))
+
+    def test_existing_models_are_not_downloaded_again(self):
+        """The download must not fire when an .onnx is already in place."""
+        with patch.object(aizynth_manager.subprocess, 'run') as mock_run:
+            with patch.object(aizynth_manager.glob2, 'glob',
+                              return_value=['uspto_model.onnx']):
+                with patch.object(aizynth_manager.os.path, 'exists', return_value=True):
+                    result = AiZynthManager._setup_aizynthfinder(
+                        self._Stub(), 'config.yml')
+
+        mock_run.assert_not_called()
+        self.assertTrue(result.endswith('config.yml'))
+        self.assertNotEqual(result, 'config.yml',
+                            "should return the resolved path, not the bare default")
