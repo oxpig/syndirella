@@ -84,6 +84,16 @@ class TestSurrogateAL(unittest.TestCase):
             cfg = self._base_config(output_dir)
             cfg["surrogate_model"] = "ffnn_mve"
             cfg["max_products_to_evaluate"] = 20
+            # The guard under test lives in the training step, so the run has
+            # to get past warmup to reach it. Two things stop that by default:
+            # warmup is sized by warmup_matrix_rounds (3 rounds would consume
+            # this whole 3 x 3 space), and target_samples defaults to
+            # threshold x n_products = 0, which ends the run after warmup.
+            cfg["warmup_matrix_rounds"] = 1
+            cfg["series_sampling"] = {
+                "SERIES_A": {"n_products": 9, "n_batches": 2,
+                             "target_samples": 4, "batch_size": 2},
+            }
 
             with config_path.open("w", encoding="utf-8") as f:
                 json.dump(cfg, f)
@@ -360,7 +370,7 @@ class TestMultitaskIntegration(unittest.TestCase):
     def _small_ffnn(self):
         return {"hidden_dim": 16, "num_hidden_layers": 2, "max_epochs": 3, "patience": 2, "batch_size": 8}
 
-    def _base_config(self, output_dir: Path, norm_mode: str = "group", n_batches: int = 2):
+    def _base_config(self, output_dir: Path, n_batches: int = 2):
         batch_size = 5
         return {
             "sampling_method": "surrogate_al",
@@ -399,7 +409,6 @@ class TestMultitaskIntegration(unittest.TestCase):
             "output": str(output_dir),
             "results_filename": "results.csv",
             "training_mode": "multitask",
-            "norm_mode": norm_mode,
             "series": [
                 {
                     "series_id": "SERIES_A",
@@ -429,11 +438,11 @@ class TestMultitaskIntegration(unittest.TestCase):
              patch.object(loop, "load_evaluator", return_value=_FakeEvaluator()):
             loop.run_surrogate_al_pipeline(str(config_path))
 
-    def test_group_norm_runs_and_writes_schema(self):
+    def test_runs_end_to_end_and_writes_schema(self):
         with tempfile.TemporaryDirectory() as td:
             output_dir = Path(td) / "out"
             config_path = Path(td) / "config.json"
-            cfg = self._base_config(output_dir, norm_mode="group")
+            cfg = self._base_config(output_dir)
             config_path.write_text(json.dumps(cfg))
             self._run(cfg, config_path)
 
@@ -444,41 +453,67 @@ class TestMultitaskIntegration(unittest.TestCase):
             self.assertIn("SERIES_A", df["series_id"].values)
             self.assertIn("SERIES_B", df["series_id"].values)
 
-    def test_no_norm_runs_end_to_end(self):
+    def test_both_phases_produce_scored_rows(self):
+        """Warmup and acquisition must each reach the evaluator, not just one."""
         with tempfile.TemporaryDirectory() as td:
             output_dir = Path(td) / "out"
             config_path = Path(td) / "config.json"
-            cfg = self._base_config(output_dir, norm_mode="none")
+            cfg = self._base_config(output_dir)
             config_path.write_text(json.dumps(cfg))
             self._run(cfg, config_path)
-            self.assertTrue((output_dir / "results.csv").exists())
 
-    def test_per_series_norm_runs_end_to_end(self):
+            df = pd.read_csv(output_dir / "results.csv")
+            phases = set(df["phase"].unique())
+            self.assertIn("warmup", phases)
+            self.assertTrue(
+                any(p.startswith("salsa") for p in phases),
+                f"no acquisition phase in {phases}; the run never got past warmup",
+            )
+            self.assertTrue(df["observed_score"].notna().any())
+
+    def test_results_carry_no_pred_product_score(self):
+        """It was the sum of two Thompson draws and predicted nothing.
+
+        Both reagent surrogates are trained on the same target -- the observed
+        score of the whole product -- so adding their predictions double-counts
+        the objective and lands on a scale disjoint from observed_score.
+        """
         with tempfile.TemporaryDirectory() as td:
             output_dir = Path(td) / "out"
             config_path = Path(td) / "config.json"
-            cfg = self._base_config(output_dir, norm_mode="per_series")
+            cfg = self._base_config(output_dir)
             config_path.write_text(json.dumps(cfg))
             self._run(cfg, config_path)
-            self.assertTrue((output_dir / "results.csv").exists())
 
-    def test_norm_mode_written_to_run_summary(self):
+            df = pd.read_csv(output_dir / "results.csv")
+            self.assertNotIn("pred_product_score", df.columns)
+            # The diagnostics that do mean something stay.
+            for col in ["pred_r1", "pred_r2", "mu_r1", "var_r1", "mu_r2", "var_r2",
+                        "was_random_r1", "was_random_r2"]:
+                self.assertIn(col, df.columns)
+
+    def test_run_summary_records_the_run(self):
         with tempfile.TemporaryDirectory() as td:
             output_dir = Path(td) / "out"
             config_path = Path(td) / "config.json"
-            for norm_mode in ["group", "none", "per_series"]:
-                cfg = self._base_config(output_dir / norm_mode, norm_mode=norm_mode)
-                config_path.write_text(json.dumps(cfg))
-                self._run(cfg, config_path)
-                summary = json.loads((output_dir / norm_mode / "run_summary.json").read_text())
-                self.assertEqual(summary["norm_mode"], norm_mode)
+            cfg = self._base_config(output_dir)
+            config_path.write_text(json.dumps(cfg))
+            self._run(cfg, config_path)
+
+            summary = json.loads((output_dir / "run_summary.json").read_text())
+            for key in ["sampling_method", "surrogate_model", "training_mode",
+                        "seed", "n_evaluated", "n_warmup", "series_sampling"]:
+                self.assertIn(key, summary)
+            self.assertEqual(summary["training_mode"], "multitask")
+            # Normalization moved out of the loop; it must not reappear here.
+            self.assertNotIn("norm_mode", summary)
 
     def test_multitask_insufficient_warmup_raises(self):
         """warmup_matrix_rounds=1 with 3 r1 × 3 r2 → 3 warmup products per series < 10 → should fail."""
         with tempfile.TemporaryDirectory() as td:
             output_dir = Path(td) / "out"
             config_path = Path(td) / "config.json"
-            cfg = self._base_config(output_dir, norm_mode="group")
+            cfg = self._base_config(output_dir)
             cfg["warmup_matrix_rounds"] = 1  # 1 round × 3 products per series = 3 < 10
             config_path.write_text(json.dumps(cfg))
 
