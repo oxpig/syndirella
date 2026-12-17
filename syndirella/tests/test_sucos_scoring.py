@@ -368,24 +368,33 @@ class TestCnnVsCombinesWithSucos(unittest.TestCase):
         )
         return evaluator
 
+    def _pose_file(self, mol):
+        """Write a pose to disk, because GNINA scores files, not molecules."""
+        tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        path = os.path.join(tmpdir, "pose.mol")
+        Chem.MolToMolFile(mol, path)
+        return path
+
     @unittest.skipUnless(_hits_available(), "example hits SDF not present")
     def test_the_score_is_sucos_times_cnn_vs(self):
         hits = sucos.load_hits(HITS_PATH, HIT_NAMES)
-        reference = SucosEvaluator({"hits_path": HITS_PATH, "hits_names": HIT_NAMES})
-        expected_sucos = reference.evaluate(hits[0])
+        pose_path = self._pose_file(hits[0])
 
-        evaluator = self._evaluator({str(hits[0]): 0.75})
-        # The cache is keyed by the stringified pose, so prime it directly.
-        evaluator._cnn_vs_cache[str(hits[0])] = 0.75
-        score = evaluator.evaluate(hits[0])
+        reference = SucosEvaluator({"hits_path": HITS_PATH, "hits_names": HIT_NAMES})
+        expected_sucos = reference.evaluate(pose_path)
+
+        evaluator = self._evaluator({pose_path: 0.75})
+        score = evaluator.evaluate(pose_path)
         self.assertAlmostEqual(score, expected_sucos * 0.75, places=9)
 
     @unittest.skipUnless(_hits_available(), "example hits SDF not present")
     def test_a_pose_with_no_cnn_vs_is_nan_not_a_sucos_score(self):
         """Mixing objectives within one run would be worse than scoring nothing."""
         hits = sucos.load_hits(HITS_PATH, HIT_NAMES)
+        pose_path = self._pose_file(hits[0])
         evaluator = self._evaluator({})
-        self.assertTrue(np.isnan(evaluator.evaluate(hits[0])))
+        self.assertTrue(np.isnan(evaluator.evaluate(pose_path)))
 
     def test_constructing_without_gnina_raises_with_instructions(self):
         from syndirella.sampling_methods.evaluators import SucosCnnVsEvaluator
@@ -518,6 +527,11 @@ def _write_fake_gnina(tmpdir):
     return exe
 
 
+def _read_first_mol(path):
+    """Read a pose file back as an RDKit molecule, hydrogens and coords intact."""
+    return Chem.MolFromMolFile(str(path), sanitize=True, removeHs=False)
+
+
 def _write_pose(path, smiles="CCOC(=O)c1cc(NC(=O)CC#N)n(C)n1"):
     """Write a real 3D pose to path, so tests exercise genuine mol files."""
     mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
@@ -604,6 +618,37 @@ class TestGninaRunsAsASubprocess(unittest.TestCase):
         for value in values[1:]:
             self.assertTrue(math.isfinite(value))
             self.assertGreaterEqual(value, 0.0)
+
+    def test_an_in_memory_molecule_is_refused_rather_than_scored_nan(self):
+        """The subclass is narrower than its parent, and says so.
+
+        SucosEvaluator.evaluate takes a molecule or a path. GNINA reads poses
+        from disk, so this subclass cannot honour a molecule: str() of one is a
+        repr holding a memory address, unreadable by GNINA and not even stable
+        as a cache key. Left alone it scored every pose NaN while the run still
+        exited 0 -- the same silent shape as earlier evaluator regressions.
+        """
+        mol = _read_first_mol(self.poses[0])
+        self.assertIsNotNone(mol)
+
+        # The parent genuinely accepts the molecule.
+        parent = SucosEvaluator({"hits_path": HITS_PATH, "hits_names": HIT_NAMES})
+        from_mol = parent.evaluate(mol)
+        from_path = parent.evaluate(self.poses[0])
+        self.assertTrue(math.isfinite(from_mol))
+        self.assertAlmostEqual(from_mol, from_path, places=9)
+
+        # The subclass refuses it, loudly.
+        with mock.patch.dict(os.environ, {"GNINA_PATH": self.exe}):
+            product = SucosCnnVsEvaluator({
+                "hits_path": HITS_PATH, "hits_names": HIT_NAMES,
+                "template_path": self.receptor,
+            })
+            with self.assertRaises(TypeError) as ctx:
+                product.evaluate(mol)
+        self.assertIn("in-memory molecule", str(ctx.exception))
+        # And no garbage key was cached on the way out.
+        self.assertEqual(product._cnn_vs_cache, {})
 
     def test_cnn_vs_is_read_only_from_an_sdf_output(self):
         """The stub asserts it; this pins that Syndirella asks for SDF.

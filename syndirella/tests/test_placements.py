@@ -7,9 +7,25 @@ import tempfile
 import pandas as pd
 from unittest.mock import patch, MagicMock, mock_open
 from rdkit import Chem
+from rdkit.Chem import AllChem
 
 from syndirella.slipper.SlipperFitter import SlipperFitter
 from syndirella.utils.error import *
+
+
+def _placed_mol(smiles: str = "CCO"):
+    """A molecule carrying 3D coordinates, as a real placed pose does.
+
+    Chem.MolFromSmiles on its own returns a molecule with no conformer, and
+    _write_chunk_sdf rightly refuses to write a pose that has no coordinates
+    (it counts those rows as skipped, and a chunk with nothing written raises
+    PlacementError). Tests that stand in for placement results therefore have
+    to supply an embedded molecule, not a bare SMILES parse.
+    """
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    AllChem.EmbedMolecule(mol, randomSeed=0xF00D)
+    assert mol.GetNumConformers() >= 1
+    return mol
 
 
 def handle_file_path(user_path: str) -> str:
@@ -22,6 +38,7 @@ class TestSlipperFitterInitialization(unittest.TestCase):
     """Test SlipperFitter initialization and basic setup."""
     
     def setUp(self):
+        self._original_cwd = os.getcwd()
         self.temp_dir = tempfile.mkdtemp()
         self.template_path = handle_file_path('syndirella/tests/inputs/test_inputs/templates/Ax0310a_apo-desolv.pdb')
         self.hits_path = handle_file_path('syndirella/tests/inputs/test_inputs/A71EV2A_combined.sdf')
@@ -31,6 +48,13 @@ class TestSlipperFitterInitialization(unittest.TestCase):
         self.route_uuid = 'test_uuid'
 
     def tearDown(self):
+        # setup_Fragmenstein chdirs into its output path, so come
+        # back before deleting it: a process whose cwd no longer
+        # exists fails every later os.getcwd().
+        try:
+            os.chdir(self._original_cwd)
+        except (AttributeError, OSError):
+            pass
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_slipper_fitter_initialization(self):
@@ -105,6 +129,7 @@ class TestSlipperFitterHelperMethods(unittest.TestCase):
     """Test SlipperFitter helper methods."""
     
     def setUp(self):
+        self._original_cwd = os.getcwd()
         self.temp_dir = tempfile.mkdtemp()
         self.template_path = handle_file_path('syndirella/tests/inputs/test_inputs/templates/Ax0310a_apo-desolv.pdb')
         self.hits_path = handle_file_path('syndirella/tests/inputs/test_inputs/A71EV2A_combined.sdf')
@@ -119,6 +144,13 @@ class TestSlipperFitterHelperMethods(unittest.TestCase):
         )
 
     def tearDown(self):
+        # setup_Fragmenstein chdirs into its output path, so come
+        # back before deleting it: a process whose cwd no longer
+        # exists fails every later os.getcwd().
+        try:
+            os.chdir(self._original_cwd)
+        except (AttributeError, OSError):
+            pass
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_print_diff(self):
@@ -162,6 +194,7 @@ class TestSlipperFitterScaffoldChecking(unittest.TestCase):
     """Test SlipperFitter scaffold checking functionality."""
     
     def setUp(self):
+        self._original_cwd = os.getcwd()
         self.temp_dir = tempfile.mkdtemp()
         self.template_path = handle_file_path('syndirella/tests/inputs/test_inputs/templates/Ax0310a_apo-desolv.pdb')
         self.hits_path = handle_file_path('syndirella/tests/inputs/test_inputs/A71EV2A_combined.sdf')
@@ -176,6 +209,13 @@ class TestSlipperFitterScaffoldChecking(unittest.TestCase):
         )
 
     def tearDown(self):
+        # setup_Fragmenstein chdirs into its output path, so come
+        # back before deleting it: a process whose cwd no longer
+        # exists fails every later os.getcwd().
+        try:
+            os.chdir(self._original_cwd)
+        except (AttributeError, OSError):
+            pass
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     @patch.object(SlipperFitter, 'setup_Fragmenstein')
@@ -253,6 +293,7 @@ class TestSlipperFitterPlacementMethods(unittest.TestCase):
     """Test SlipperFitter placement-related methods."""
     
     def setUp(self):
+        self._original_cwd = os.getcwd()
         self.temp_dir = tempfile.mkdtemp()
         self.template_path = handle_file_path('syndirella/tests/inputs/test_inputs/templates/Ax0310a_apo-desolv.pdb')
         self.hits_path = handle_file_path('syndirella/tests/inputs/test_inputs/A71EV2A_combined.sdf')
@@ -267,6 +308,13 @@ class TestSlipperFitterPlacementMethods(unittest.TestCase):
         )
 
     def tearDown(self):
+        # setup_Fragmenstein chdirs into its output path, so come
+        # back before deleting it: a process whose cwd no longer
+        # exists fails every later os.getcwd().
+        try:
+            os.chdir(self._original_cwd)
+        except (AttributeError, OSError):
+            pass
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     @patch.object(SlipperFitter, 'setup_Fragmenstein')
@@ -365,6 +413,7 @@ class TestSlipperFitterFormattingMethods(unittest.TestCase):
     """Test SlipperFitter formatting and output methods."""
     
     def setUp(self):
+        self._original_cwd = os.getcwd()
         self.temp_dir = tempfile.mkdtemp()
         self.template_path = handle_file_path('syndirella/tests/inputs/test_inputs/templates/Ax0310a_apo-desolv.pdb')
         self.hits_path = handle_file_path('syndirella/tests/inputs/test_inputs/A71EV2A_combined.sdf')
@@ -379,6 +428,13 @@ class TestSlipperFitterFormattingMethods(unittest.TestCase):
         )
 
     def tearDown(self):
+        # setup_Fragmenstein chdirs into its output path, so come
+        # back before deleting it: a process whose cwd no longer
+        # exists fails every later os.getcwd().
+        try:
+            os.chdir(self._original_cwd)
+        except (AttributeError, OSError):
+            pass
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_fix_intxns(self):
@@ -421,6 +477,7 @@ class TestSlipperFitterIntegration(unittest.TestCase):
     """Test SlipperFitter integration functionality."""
     
     def setUp(self):
+        self._original_cwd = os.getcwd()
         self.temp_dir = tempfile.mkdtemp()
         self.template_path = handle_file_path('syndirella/tests/inputs/test_inputs/templates/Ax0310a_apo-desolv.pdb')
         self.hits_path = handle_file_path('syndirella/tests/inputs/test_inputs/A71EV2A_combined.sdf')
@@ -435,6 +492,13 @@ class TestSlipperFitterIntegration(unittest.TestCase):
         )
 
     def tearDown(self):
+        # setup_Fragmenstein chdirs into its output path, so come
+        # back before deleting it: a process whose cwd no longer
+        # exists fails every later os.getcwd().
+        try:
+            os.chdir(self._original_cwd)
+        except (AttributeError, OSError):
+            pass
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_prep_products_no_truncation_when_batch_num_none(self):
@@ -515,7 +579,7 @@ class TestSlipperFitterIntegration(unittest.TestCase):
         mock_place.return_value = pd.DataFrame({
             'name': ['p4'],
             'smiles': ['CCO'],
-            'minimized_mol': [Chem.MolFromSmiles('CCO')],
+            'minimized_mol': [_placed_mol()],
             'intra_geometry_pass': [True],
         })
         mock_check.return_value = mock_place.return_value.copy()
@@ -547,7 +611,7 @@ class TestSlipperFitterIntegration(unittest.TestCase):
             'name': ['p'],
             'smiles': ['CCO'],
             'intra_geometry_pass': [True],
-            'minimized_mol': [Chem.MolFromSmiles('CCO')],
+            'minimized_mol': [_placed_mol()],
         })
         mock_merge.return_value = pd.DataFrame({'name': ['p'], 'smiles': ['CCO']})
         input_df = pd.DataFrame({'name': [f'p{j}' for j in range(5)], 'smiles': ['CCO'] * 5})
@@ -588,7 +652,7 @@ class TestSlipperFitterIntegration(unittest.TestCase):
             'name': ['p0'],
             'smiles': ['CCO'],
             'intra_geometry_pass': [True],
-            'minimized_mol': [Chem.MolFromSmiles('CCO')],
+            'minimized_mol': [_placed_mol()],
         })
         mock_merge.return_value = pd.DataFrame({'name': ['p0'], 'smiles': ['CCO']})
         input_df = pd.DataFrame({'name': [f'p{j}' for j in range(3)], 'smiles': ['CCO'] * 3})

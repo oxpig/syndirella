@@ -2385,6 +2385,11 @@ class SucosCnnVsEvaluator(SucosEvaluator):
     Poses are rescored a batch at a time via `prepare_batch`, because GNINA's
     model load dominates the per-pose cost. A pose that was not in a prepared
     batch is rescored on its own, which works but is slow.
+
+    Unlike `SucosEvaluator`, this evaluator accepts only a **path** to a pose.
+    GNINA reads poses from disk, so an in-memory molecule cannot carry the
+    CNN_VS half of the score; `evaluate` raises rather than returning SuCOS
+    alone or NaN for every pose.
     """
 
     def __init__(self, input_dict: Dict[str, Any]):
@@ -2453,6 +2458,17 @@ class SucosCnnVsEvaluator(SucosEvaluator):
         poses and not others would mix two objectives in one run, and the
         samplers treat NaN as "no evidence" rather than "bad compound".
         """
+        if not isinstance(pose_path_or_pose, (str, os.PathLike)):
+            raise TypeError(
+                "SucosCnnVsEvaluator scores a pose file, not an in-memory molecule "
+                f"(got {type(pose_path_or_pose).__name__}). GNINA reads poses from "
+                "disk: str() of a molecule is a repr holding a memory address, which "
+                "GNINA cannot read and which is not even stable as a cache key, so "
+                "every pose would score NaN while the run still exited 0. "
+                "SucosEvaluator accepts a molecule or a path; this subclass needs a "
+                "path. Write the pose out first, or score with SucosEvaluator."
+            )
+
         sucos_score = super().evaluate(pose_path_or_pose, smiles=smiles, **kwargs)
         if np.isnan(sucos_score):
             return float("nan")
