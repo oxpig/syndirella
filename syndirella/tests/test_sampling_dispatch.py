@@ -166,10 +166,18 @@ class TestSamplingFlags(unittest.TestCase):
             self.assertTrue(cfg.use_ts_rws)
             self.assertEqual(cfg.ts_rws_method, "ts")
 
-    def test_size_leaves_sampling_off(self):
+    def test_size_is_rejected_rather_than_silently_meaning_no_sampling(self):
+        """'size' used to be a --sampling value naming the default.
+
+        It selected no sampler at all, which made the Syndirella-1 default look
+        like a third method alongside ts and surrogate-al. It is gone; omitting
+        --sampling is how you ask for the size threshold. An old script that
+        still passes it should stop, not quietly do the right thing for the
+        wrong reason.
+        """
         with tempfile.TemporaryDirectory() as td:
-            cfg = _make_config(td, sampling="size")
-            self.assertFalse(cfg.use_ts_rws)
+            with self.assertRaises(ValueError):
+                _make_config(td, sampling="size")
 
     def test_no_flag_leaves_sampling_off(self):
         with tempfile.TemporaryDirectory() as td:
@@ -440,10 +448,11 @@ class TestExplicitSamplingDoesNotFallBack(unittest.TestCase):
         self.assertTrue(cfg.use_ts_rws)
         self.assertTrue(cfg.sampling_explicit)
 
-    def test_size_is_not_an_explicit_sampling_request(self):
+    def test_omitting_the_flag_is_not_an_explicit_sampling_request(self):
+        """The size threshold is the default, not a requested sampler."""
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = _make_config(tmp, sampling="size")
+            cfg = _make_config(tmp)
         self.assertFalse(cfg.use_ts_rws)
         self.assertFalse(cfg.sampling_explicit)
 

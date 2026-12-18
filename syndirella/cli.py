@@ -121,11 +121,12 @@ def config_parser(syndirella_base_path: str):
     pipeline_parser.add_argument('--substructure_check_products', action='store_true',
                                  help="Only keep products that are superstructures of their scaffolds.")
     pipeline_parser.add_argument('--sampling', type=str, default=None,
-                        choices=['size', 'ts', 'surrogate-al'],
+                        choices=['ts', 'surrogate-al'],
                         help="Sample reactant space instead of using the size threshold. "
                              "'surrogate-al' is the method recommended by the Syndirella-2 paper; "
-                             "'ts' is placement-backed Thompson sampling; 'size' (the default) is "
-                             "the original size-threshold behaviour. Applies to single-step routes only.")
+                             "'ts' is placement-backed Thompson sampling. Omit --sampling for the "
+                             "original Syndirella-1 size-threshold behaviour. "
+                             "Applies to single-step routes only.")
     pipeline_parser.add_argument('--budget', type=float, default=None,
                         help="Fraction of the enumerated product space to score, e.g. 0.05. "
                              "Only meaningful with --sampling ts or --sampling surrogate-al.")

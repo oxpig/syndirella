@@ -32,10 +32,10 @@ from syndirella.constants import DatabaseSearchTool, RetrosynthesisTool, DEFAULT
 logger = logging.getLogger(__name__)
 
 
-# --sampling values and the pipeline method each selects. 'size' is the historical
-# size-threshold behaviour, so it means "no reactant-space sampling".
+# --sampling values and the pipeline method each selects. Omitting --sampling
+# entirely is the original Syndirella-1 size-threshold behaviour; there is no
+# 'size' value, because naming the default as a sampler implied it was one.
 SAMPLING_CHOICES = {
-    'size': None,
     'ts': 'ts',
     'surrogate-al': 'surrogate_al',
     'surrogate_al': 'surrogate_al',
@@ -105,7 +105,7 @@ class PipelineConfig:
     skip_final_products_csv: bool = False
 
     # Reactant-space sampling, selectable without a config file (Phase 2d).
-    sampling: Optional[str] = None      # 'size' (default), 'ts' or 'surrogate-al'
+    sampling: Optional[str] = None      # None = Syndirella-1 size threshold; 'ts' or 'surrogate-al'
     # Set when --sampling selected a sampling method, as opposed to it being
     # inferred from a config file. An explicit request must not fall back.
     sampling_explicit: bool = False
@@ -197,26 +197,25 @@ class PipelineConfig:
                 raise ValueError(
                     f"--sampling must be one of {sorted(SAMPLING_CHOICES)}, got {self.sampling!r}."
                 )
-            if choice != 'size':
-                if self.ts_config_path:
-                    logger.warning(
-                        "Both --ts_config and --sampling %s were given. The config file wins; "
-                        "--sampling is ignored.", choice
-                    )
-                else:
-                    self.use_ts_rws = True
-                    self.sampling_explicit = True
-                    self.ts_rws_method = SAMPLING_CHOICES[choice]
-                    sampling_cfg = dict(self.ts_config_dict or {})
-                    sampling_cfg['sampling_method'] = SAMPLING_CHOICES[choice]
-                    if self.budget is not None:
-                        sampling_cfg['budget'] = float(self.budget)
-                    self.ts_config_dict = sampling_cfg
-                    logger.info(
-                        "Reactant-space sampling enabled by --sampling %s (budget=%s).",
-                        choice,
-                        f"{float(self.budget):g}" if self.budget is not None else "default",
-                    )
+            if self.ts_config_path:
+                logger.warning(
+                    "Both --ts_config and --sampling %s were given. The config file wins; "
+                    "--sampling is ignored.", choice
+                )
+            else:
+                self.use_ts_rws = True
+                self.sampling_explicit = True
+                self.ts_rws_method = SAMPLING_CHOICES[choice]
+                sampling_cfg = dict(self.ts_config_dict or {})
+                sampling_cfg['sampling_method'] = SAMPLING_CHOICES[choice]
+                if self.budget is not None:
+                    sampling_cfg['budget'] = float(self.budget)
+                self.ts_config_dict = sampling_cfg
+                logger.info(
+                    "Reactant-space sampling enabled by --sampling %s (budget=%s).",
+                    choice,
+                    f"{float(self.budget):g}" if self.budget is not None else "default",
+                )
 
         if self.budget is not None:
             if not 0 < float(self.budget) <= 1:
@@ -224,7 +223,7 @@ class PipelineConfig:
                     f"--budget is a fraction of the enumerated space and must be in (0, 1], "
                     f"got {self.budget}."
                 )
-            if not self.sampling or str(self.sampling).lower() == 'size':
+            if not self.sampling:
                 logger.warning(
                     "--budget has no effect without --sampling ts or --sampling surrogate-al."
                 )
