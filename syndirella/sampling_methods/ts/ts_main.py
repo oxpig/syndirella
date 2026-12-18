@@ -18,6 +18,12 @@ from rdkit import Chem
 import syndirella.utils.fairy as fairy
 from syndirella.sampling_methods import placement
 from syndirella.sampling_methods.budget import describe_cost, resolve_budget
+from syndirella.sampling_methods.warmup import (
+    DEFAULT_WARMUP_MATRIX_ROUNDS,
+    estimate_warmup_cost,
+    matrix_warmup_round,
+    warmup_cost_detail,
+)
 from syndirella.sampling_methods.reagent_utils import (
     get_base_reactant_mols_from_library,
     get_reagent_lists_from_library,
@@ -39,6 +45,7 @@ def run_ts_pipeline(library,
                     num_iterations: int = 1000,
                     num_warmup: int = 5,
                     budget: Optional[float] = None,
+                    warmup_matrix_rounds: Optional[int] = None,
                     scaffold_placements: Optional[Dict] = None,
                     score_metric: str = '∆G_bound',
                     score_function: str = 'min',
@@ -261,14 +268,16 @@ def run_ts_pipeline(library,
         logger.error("Empty reagent list(s) encountered. Cannot run TS pipeline.")
         return pd.DataFrame()
     
-    # Determine n (number of random molecules to score per reagent)
-    # Use num_warmup from config as n_per_reagent (matches TS_2025's num_warmup_trials)
-    # This is the number of times each reagent is sampled with random partners
     num_components = len(reagent_lists)
-    n_per_reagent = num_warmup  # num_warmup from config = number of trials per reagent
 
-    # Calculate total warmup iterations
-    total_warmup_iterations = sum(len(reagent_lists[i]) * n_per_reagent for i in range(num_components))
+    # Warmup is matrix warmup, the rule surrogate AL uses: rounds * widest side.
+    # It is sized by warmup_matrix_rounds, the same config key and the same
+    # default (3), so `--sampling ts` and `--sampling surrogate-al` charge the
+    # same warmup on the same space. `num_warmup` sized the old
+    # trials-per-reagent rule and no longer sizes anything; the caller warns if
+    # a config still sets it.
+    rounds = int(warmup_matrix_rounds) if warmup_matrix_rounds else DEFAULT_WARMUP_MATRIX_ROUNDS
+    total_warmup_iterations = estimate_warmup_cost(reagent_lists, rounds)
 
     # The size of the product space is only knowable here, so --budget is
     # resolved here. Before this fix num_iterations came from
@@ -285,19 +294,24 @@ def run_ts_pipeline(library,
             num_iterations,
             total_warmup_iterations,
             n_total,
-            f"{n_per_reagent} trials per reagent x ("
-            + " + ".join(str(len(rl)) for rl in reagent_lists)
-            + ") reagents",
+            warmup_cost_detail(reagent_lists, rounds),
         )
     )
+    if total_warmup_iterations > num_iterations:
+        logger.warning(
+            "Warmup (about %d evaluations) costs more than the acquisition budget "
+            "(%d) on this reactant space. Lower warmup_matrix_rounds, or raise "
+            "--budget, if you would rather spend the placements on acquisition.",
+            total_warmup_iterations, num_iterations,
+        )
     logger.info(f"Starting TS iterations: warmup + {num_iterations} main iterations")
     logger.info(f"Each iteration will evaluate 1 product (1 reagent from each position)")
     
-    logger.info(f"Warmup configuration:")
-    logger.info(f"  - Number of trials per reagent: {n_per_reagent}")
+    logger.info(f"Warmup configuration (matrix warmup, as in surrogate AL):")
+    logger.info(f"  - Rounds: {rounds}")
     logger.info(f"  - Number of components: {num_components}")
     for i, reagent_list in enumerate(reagent_lists):
-        logger.info(f"  - Component {i+1}: {len(reagent_list)} reagents × {n_per_reagent} trials = {len(reagent_list) * n_per_reagent} iterations")
+        logger.info(f"  - Component {i+1}: {len(reagent_list)} reagents")
     logger.info(f"  - Total warmup iterations: {total_warmup_iterations}")
     logger.info(f"  - Main TS iterations: {num_iterations}")
     logger.info(f"  - Total iterations: {total_warmup_iterations + num_iterations}")
@@ -315,9 +329,9 @@ def run_ts_pipeline(library,
     
     # Precalculate all warmup products upfront and place them in parallel
     logger.info("Precalculating all warmup product combinations...")
-    warmup_results = _precalculate_warmup_products(
+    warmup_results, warmup_pairs = _precalculate_warmup_products(
         reagent_lists=reagent_lists,
-        n_per_reagent=n_per_reagent,
+        warmup_matrix_rounds=rounds,
         reaction_smarts=reaction_smarts,
         scaffold=scaffold,
         output_dir=output_dir,
@@ -332,29 +346,32 @@ def run_ts_pipeline(library,
         evaluation_batch_size=evaluation_batch_size
     )
     
-    # Process results and track scores
+    # Process results and track scores. A matrix warmup iteration is a *pair*,
+    # so its score is evidence about both reagents and is credited to each --
+    # the same thing surrogate AL does when it trains both side models on one
+    # observed score. The old loop walked components separately because each
+    # iteration then varied one reagent against a random partner.
     warmup_iteration = 0
-    for component_idx in range(num_components):
-        num_reagents = len(reagent_lists[component_idx])
-        for reagent_idx, reagent_smiles in enumerate(reagent_lists[component_idx]):
-            for trial in range(n_per_reagent):
-                # Get results for this warmup iteration
-                if warmup_iteration < len(warmup_results):
-                    iteration_results = warmup_results[warmup_iteration]
-                    if iteration_results:
-                        all_results.extend(iteration_results)
-                        # Track scores for each reagent
-                        for result in iteration_results:
-                            score = result.get('score')
-                            if score is not None and np.isfinite(score):
-                                all_warmup_scores.append(score)
-                                # Track score for the reagent at component_idx
-                                reagent_scores[component_idx][reagent_smiles].append(score)
-                                
-                                # Progressive logging during warmup
-                                if warmup_iteration % 10 == 0 or warmup_iteration < 5:
-                                    logger.info(f"Warmup trial {warmup_iteration}: component {component_idx+1}, reagent {reagent_idx+1}/{num_reagents}, score={score:.4f}")
-                warmup_iteration += 1
+    for warmup_iteration, (r1_smi, r2_smi) in enumerate(warmup_pairs):
+        if warmup_iteration >= len(warmup_results):
+            break
+        iteration_results = warmup_results[warmup_iteration]
+        if not iteration_results:
+            continue
+        all_results.extend(iteration_results)
+        for result in iteration_results:
+            score = result.get('score')
+            if score is not None and np.isfinite(score):
+                all_warmup_scores.append(score)
+                reagent_scores[0][r1_smi].append(score)
+                if num_components > 1:
+                    reagent_scores[1][r2_smi].append(score)
+                if warmup_iteration % 10 == 0 or warmup_iteration < 5:
+                    logger.info(
+                        f"Warmup pair {warmup_iteration}/{len(warmup_pairs)}: "
+                        f"score={score:.4f}"
+                    )
+    warmup_iteration = len(warmup_pairs)
     
     # Calculate global statistics from all warmup scores
     if all_warmup_scores:
@@ -601,7 +618,7 @@ def run_ts_pipeline(library,
 
 
 def _precalculate_warmup_products(reagent_lists: List[List[str]],
-                                  n_per_reagent: int,
+                                  warmup_matrix_rounds: int,
                                   reaction_smarts: str,
                                   scaffold: str,
                                   output_dir: str,
@@ -613,13 +630,15 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
                                   base_reactant_mols: Dict[int, Chem.Mol],
                                   reaction_name: str,
                                   save_results_incrementally,
-                                  evaluation_batch_size: int = 200) -> List[List[Dict]]:
+                                  evaluation_batch_size: int = 200
+                                  ) -> Tuple[List[List[Dict]], List[Tuple[str, str]]]:
     """
     Precalculate all warmup product combinations upfront, then place and evaluate them in batches.
     
     Args:
         reagent_lists: List of reagent lists, one per reactant position
-        n_per_reagent: Number of trials per reagent
+        warmup_matrix_rounds: Rounds of matrix warmup. Each round costs about
+            max(n_r1, n_r2) evaluations -- the same rule surrogate AL uses.
         reaction_smarts: Reaction SMARTS string
         scaffold: Scaffold SMILES
         output_dir: Output directory
@@ -635,39 +654,42 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
                                Smaller batches use less memory but take longer.
         
     Returns:
-        List of lists of result dictionaries, one list per warmup iteration
+        (results, pairs): result dictionaries per warmup iteration, and the
+        (r1, r2) pair each iteration placed. The caller needs the pairs to
+        credit a pair's score to both of its reagents.
     """
-    # Use a separate random number generator for warmup to ensure truly random combinations
-    # This avoids being affected by any global random seed set for reproducibility
-    warmup_rng = np.random.default_rng()  # Uses system entropy, not global seed
+    # Warmup pairing goes through sampling_methods.warmup, which uses the stdlib
+    # random module. ts_main still sets its seed *after* warmup (see below), so
+    # warmup stays as unseeded as it was.
     
     num_components = len(reagent_lists)
     all_warmup_combinations = []
     combination_to_iteration = {}  # Map combination to iteration number
-    
-    # Generate all warmup reagent combinations upfront
+
+    # Matrix warmup, the same rule surrogate AL uses: shuffle both columns,
+    # cycle the shorter up to the longer, zip. Costs rounds * max(n_r1, n_r2).
+    #
+    # This replaces "num_warmup trials for every reagent in every component",
+    # which cost num_warmup * (n_r1 + n_r2). On a lopsided space the two
+    # diverge badly: on the 35 x 2278 validation target the old rule charged
+    # 11,565 warmup placements against an acquisition budget of 3,986, so most
+    # of a run went on warmup -- and a --budget meant something different
+    # depending on which sampler you asked for.
+    #
+    # Duplicate pairs across rounds are dropped: on a narrow side that repeats
+    # every round, re-placing the same product teaches nothing.
     warmup_iteration = 0
-    for component_idx in range(num_components):
-        num_reagents = len(reagent_lists[component_idx])
-        for reagent_idx, reagent_smiles in enumerate(reagent_lists[component_idx]):
-            for trial in range(n_per_reagent):
-                # Select 1 reagent from the current component, random partners from others
-                selected_reagents_per_position = []
-                for pos_idx, reagent_list in enumerate(reagent_lists):
-                    if pos_idx == component_idx:
-                        # Use the specific reagent for this component
-                        selected_reagents_per_position.append([reagent_smiles])
-                    else:
-                        # Random partner from other components (using warmup RNG for true randomness)
-                        if len(reagent_list) == 0:
-                            selected_reagents_per_position.append([])
-                        else:
-                            random_partner = warmup_rng.choice(reagent_list, size=1, replace=False).tolist()
-                            selected_reagents_per_position.append(random_partner)
-                
-                all_warmup_combinations.append(selected_reagents_per_position)
-                combination_to_iteration[len(all_warmup_combinations) - 1] = warmup_iteration
-                warmup_iteration += 1
+    warmup_pairs: List[Tuple[str, str]] = []
+    seen_pairs = set()
+    for _round in range(int(warmup_matrix_rounds)):
+        for r1_smi, r2_smi in matrix_warmup_round(*reagent_lists[:2]):
+            if (r1_smi, r2_smi) in seen_pairs:
+                continue
+            seen_pairs.add((r1_smi, r2_smi))
+            warmup_pairs.append((r1_smi, r2_smi))
+            all_warmup_combinations.append([[r1_smi], [r2_smi]])
+            combination_to_iteration[len(all_warmup_combinations) - 1] = warmup_iteration
+            warmup_iteration += 1
     
     logger.info(f"Generated {len(all_warmup_combinations)} warmup combinations. Generating products...")
 
@@ -700,7 +722,7 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
 
     if all_products is None:
         logger.warning("No products generated for warmup")
-        return [[] for _ in range(len(all_warmup_combinations))]
+        return [[] for _ in range(len(all_warmup_combinations))], warmup_pairs
 
     logger.info(f"Generated {len(all_products)} total products from "
                 f"{all_products['_combo_idx'].nunique()} combinations. "
@@ -717,11 +739,11 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
         placements_df = fitter.fit_products()
     except Exception as e:
         logger.error(f"Error placing warmup products: {e}")
-        return [[] for _ in range(len(all_warmup_combinations))]
+        return [[] for _ in range(len(all_warmup_combinations))], warmup_pairs
     
     if placements_df.empty:
         logger.warning("No products placed during warmup")
-        return [[] for _ in range(len(all_warmup_combinations))]
+        return [[] for _ in range(len(all_warmup_combinations))], warmup_pairs
     
     logger.info(f"Placed {len(placements_df)} products. Evaluating in batches of {evaluation_batch_size}...")
     
@@ -797,7 +819,7 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
     
     logger.info(f"Warmup complete: {sum(len(r) for r in warmup_results)} successful evaluations from {num_combinations} combinations")
     
-    return warmup_results
+    return warmup_results, warmup_pairs
 
 
 def _run_ts_iteration(iteration: int,

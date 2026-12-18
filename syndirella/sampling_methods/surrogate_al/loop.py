@@ -33,6 +33,7 @@ from syndirella.sampling_methods.acquisition import (
     compute_roulette_probabilities,
 )
 from syndirella.sampling_methods.reagent_utils import create_reagents, create_reagents_from_list
+from syndirella.sampling_methods.warmup import matrix_warmup_round
 
 logger = logging.getLogger(__name__)
 
@@ -939,13 +940,15 @@ def run_surrogate_al_pipeline(config_path: str, evaluator=None):
         for sid in series_ids:
             if len(evaluated_products) >= max_products:
                 break
-            r1_list = list(reagents_store[sid]["r1"].keys())
-            r2_list = list(reagents_store[sid]["r2"].keys())
-            n = max(len(r1_list), len(r2_list))
-            random.shuffle(r1_list)
-            random.shuffle(r2_list)
-            r1_col = (r1_list * math.ceil(n / len(r1_list)))[:n]
-            r2_col = (r2_list * math.ceil(n / len(r2_list)))[:n]
+            # Matrix warmup now lives in sampling_methods.warmup so that
+            # placement-backed TS can use the same rule. The helper shuffles
+            # copies of both columns through the stdlib random module in this
+            # same order, so a seeded run produces the pairs it did when this
+            # was inline here.
+            warmup_pairs = matrix_warmup_round(
+                list(reagents_store[sid]["r1"].keys()),
+                list(reagents_store[sid]["r2"].keys()),
+            )
 
             # Batch this series' warmup pairs in one evaluator call. The guards
             # below mirror the scoring loop's, so exactly the products it would
@@ -953,7 +956,7 @@ def run_surrogate_al_pipeline(config_path: str, evaluator=None):
             _warmup_budget = max_products - len(evaluated_products)
             _warmup_pending: List[Tuple[str, str, str]] = []
             _warmup_seen: set = set()
-            for _r1, _r2 in zip(r1_col, r2_col):
+            for _r1, _r2 in warmup_pairs:
                 if len(_warmup_pending) >= _warmup_budget:
                     break
                 _key = (sid, _r1, _r2)
@@ -965,7 +968,7 @@ def run_surrogate_al_pipeline(config_path: str, evaluator=None):
                 _prefetch_scores(evaluator, _warmup_pending, batch_score_cache)
             )
 
-            for r1_smi, r2_smi in zip(r1_col, r2_col):
+            for r1_smi, r2_smi in warmup_pairs:
                 if len(evaluated_products) >= max_products:
                     break
                 key = (sid, r1_smi, r2_smi)

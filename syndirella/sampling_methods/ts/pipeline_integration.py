@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional, List
 from rdkit import Chem
 
 from syndirella.sampling_methods.budget import budget_from_config, describe_cost
+from syndirella.sampling_methods.warmup import DEFAULT_WARMUP_MATRIX_ROUNDS
 from syndirella.sampling_methods.reagent_utils import (
     get_base_reactant_mols_from_library,
     get_reagent_lists_from_library,
@@ -423,7 +424,19 @@ def run_ts_rws_pipeline_for_single_step(library,
         logger.info(f"Running {method.upper()} pipeline for single-step route")
         
         if method.lower() == 'ts':
-            cfg_budget = (ts_config_dict or {}).get("budget")
+            _cfg = ts_config_dict or {}
+            cfg_budget = _cfg.get("budget")
+            # Same key and same default as surrogate AL, so a budget costs the
+            # same warmup whichever sampler is asked for.
+            ts_warmup_rounds = int(_cfg.get("warmup_matrix_rounds",
+                                           DEFAULT_WARMUP_MATRIX_ROUNDS))
+            if _cfg.get("num_warmup_trials") is not None:
+                logger.warning(
+                    "num_warmup_trials=%s is set but no longer sizes TS warmup. "
+                    "TS now uses matrix warmup (warmup_matrix_rounds=%d), the same "
+                    "rule as surrogate AL. Set warmup_matrix_rounds instead.",
+                    _cfg.get("num_warmup_trials"), ts_warmup_rounds,
+                )
             # Without an evaluator ts_main returns an empty frame, so a run with
             # no --ts_config would silently do nothing. Give it the same
             # placement-backed evaluator the surrogate path builds, so
@@ -464,6 +477,7 @@ def run_ts_rws_pipeline_for_single_step(library,
             results_df = run_ts_pipeline(
                 library=library,
                 budget=cfg_budget,
+                warmup_matrix_rounds=ts_warmup_rounds,
                 reaction_smarts=reaction_smarts,
                 scaffold=scaffold,
                 template_path=template_path,
