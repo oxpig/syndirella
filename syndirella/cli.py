@@ -128,8 +128,13 @@ def config_parser(syndirella_base_path: str):
                              "original Syndirella-1 size-threshold behaviour. "
                              "Applies to single-step routes only.")
     pipeline_parser.add_argument('--budget', type=float, default=None,
-                        help="Fraction of the enumerated product space to score, e.g. 0.05. "
-                             "Only meaningful with --sampling ts or --sampling surrogate-al.")
+                        help="How many products to score AFTER warmup: either a fraction of the "
+                             "enumerated space (e.g. 0.05 for 5%%) or an absolute number of "
+                             "products (e.g. 5000). Values of 1 or less are read as a fraction, "
+                             "so --budget 1 means the whole space. Warmup placements are charged "
+                             "ON TOP of this figure, not taken out of it; every run logs the "
+                             "resulting total before it starts. Only meaningful with "
+                             "--sampling ts or --sampling surrogate-al.")
     pipeline_parser.add_argument('--ts_config', type=str, required=False,
                         help="Path to TS configuration file for TS sampling.")
     pipeline_parser.add_argument('--fragmenstein_expand_isomers', action='store_true',

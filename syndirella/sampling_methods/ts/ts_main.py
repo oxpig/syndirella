@@ -17,6 +17,7 @@ from rdkit import Chem
 
 import syndirella.utils.fairy as fairy
 from syndirella.sampling_methods import placement
+from syndirella.sampling_methods.budget import describe_cost, resolve_budget
 from syndirella.sampling_methods.reagent_utils import (
     get_base_reactant_mols_from_library,
     get_reagent_lists_from_library,
@@ -37,6 +38,7 @@ def run_ts_pipeline(library,
                     atom_diff_max: int,
                     num_iterations: int = 1000,
                     num_warmup: int = 5,
+                    budget: Optional[float] = None,
                     scaffold_placements: Optional[Dict] = None,
                     score_metric: str = '∆G_bound',
                     score_function: str = 'min',
@@ -80,7 +82,10 @@ def run_ts_pipeline(library,
         route_uuid: Route UUID
         atom_diff_min: Min atom difference
         atom_diff_max: Max atom difference
-        num_iterations: Number of iterations
+        num_iterations: Number of iterations. Ignored when budget is given.
+        budget: --budget, as a fraction of the product space or an absolute
+            number of products. Overrides num_iterations once the reagent
+            lists are known, since the space size is unknown before then.
         num_warmup: Warmup iterations
         scaffold_placements: Scaffold placements dict
         score_metric: Score metric to use (legacy, not used if evaluator provided)
@@ -96,7 +101,11 @@ def run_ts_pipeline(library,
     Returns:
         Results DataFrame
     """
-    logger.info(f"Running TS pipeline with {num_iterations} iterations")
+    if budget is None:
+        logger.info(f"Running TS pipeline with {num_iterations} iterations")
+    else:
+        # The real figure needs the product space, which is not loaded yet.
+        logger.info(f"Running TS pipeline with a budget of {budget} (resolved below)")
     
     # Load evaluator if provided
     evaluator = None
@@ -252,17 +261,37 @@ def run_ts_pipeline(library,
         logger.error("Empty reagent list(s) encountered. Cannot run TS pipeline.")
         return pd.DataFrame()
     
-    logger.info(f"Starting TS iterations: warmup + {num_iterations} main iterations")
-    logger.info(f"Each iteration will evaluate 1 product (1 reagent from each position)")
-    
     # Determine n (number of random molecules to score per reagent)
     # Use num_warmup from config as n_per_reagent (matches TS_2025's num_warmup_trials)
     # This is the number of times each reagent is sampled with random partners
     num_components = len(reagent_lists)
     n_per_reagent = num_warmup  # num_warmup from config = number of trials per reagent
-    
+
     # Calculate total warmup iterations
     total_warmup_iterations = sum(len(reagent_lists[i]) * n_per_reagent for i in range(num_components))
+
+    # The size of the product space is only knowable here, so --budget is
+    # resolved here. Before this fix num_iterations came from
+    # ts_rws_num_iterations (default 1000) and --budget was read only by the
+    # surrogate path, so `--sampling ts --budget 0.05` scored 1000 products
+    # whatever the space held.
+    n_total = 1
+    for rl in reagent_lists:
+        n_total *= len(rl)
+    if budget is not None:
+        num_iterations = resolve_budget(budget, n_total)
+    logger.info(
+        describe_cost(
+            num_iterations,
+            total_warmup_iterations,
+            n_total,
+            f"{n_per_reagent} trials per reagent x ("
+            + " + ".join(str(len(rl)) for rl in reagent_lists)
+            + ") reagents",
+        )
+    )
+    logger.info(f"Starting TS iterations: warmup + {num_iterations} main iterations")
+    logger.info(f"Each iteration will evaluate 1 product (1 reagent from each position)")
     
     logger.info(f"Warmup configuration:")
     logger.info(f"  - Number of trials per reagent: {n_per_reagent}")

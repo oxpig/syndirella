@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional, List
 
 from rdkit import Chem
 
+from syndirella.sampling_methods.budget import budget_from_config, describe_cost
 from syndirella.sampling_methods.reagent_utils import (
     get_base_reactant_mols_from_library,
     get_reagent_lists_from_library,
@@ -245,8 +246,7 @@ def _run_surrogate_al_for_single_step(
     n_total = len(reagent_lists[0]) * len(reagent_lists[1])
     budget = cfg.get("max_products_to_evaluate")
     if budget is None:
-        fraction = float(cfg.get("budget", 0.05))
-        budget = max(1, int(round(fraction * n_total)))
+        budget = budget_from_config(cfg, n_total)
     logger.info(
         "Surrogate AL over %d x %d = %d candidate products.",
         len(reagent_lists[0]), len(reagent_lists[1]), n_total,
@@ -300,14 +300,10 @@ def _run_surrogate_al_for_single_step(
     # so reporting it alone understates the placements a user is about to pay
     # for -- on a lopsided space warmup can be the larger half.
     logger.info(
-        "Budget %d evaluations (%.2f%% of the space) for acquisition, plus about "
-        "%d for warmup (%d rounds x %d reagents on the widest side): roughly %d "
-        "placements in total, %.2f%% of the space. --budget is the post-warmup "
-        "count, as in the reference implementation; warmup is charged on top of "
-        "it, not taken out of it.",
-        int(budget), 100.0 * budget / n_total if n_total else 0.0,
-        warmup_estimate, warmup_rounds, widest_side, max_products,
-        100.0 * max_products / n_total if n_total else 0.0,
+        describe_cost(
+            int(budget), warmup_estimate, n_total,
+            f"{warmup_rounds} rounds x {widest_side} reagents on the widest side",
+        )
     )
     if warmup_estimate > int(budget):
         logger.warning(
@@ -427,6 +423,7 @@ def run_ts_rws_pipeline_for_single_step(library,
         logger.info(f"Running {method.upper()} pipeline for single-step route")
         
         if method.lower() == 'ts':
+            cfg_budget = (ts_config_dict or {}).get("budget")
             # Without an evaluator ts_main returns an empty frame, so a run with
             # no --ts_config would silently do nothing. Give it the same
             # placement-backed evaluator the surrogate path builds, so
@@ -458,8 +455,15 @@ def run_ts_rws_pipeline_for_single_step(library,
                     "PlacementEvaluator over Fragmenstein placements."
                 )
 
+            # --budget used to stop here: num_iterations came from
+            # ts_rws_num_iterations (default 1000) and cfg["budget"] was read
+            # only by the surrogate path, so `--sampling ts --budget 0.05`
+            # silently scored 1000 products whatever the space size. The
+            # reagent lists are not known until ts_main loads them, so the
+            # budget goes down as-is and is resolved there.
             results_df = run_ts_pipeline(
                 library=library,
+                budget=cfg_budget,
                 reaction_smarts=reaction_smarts,
                 scaffold=scaffold,
                 template_path=template_path,

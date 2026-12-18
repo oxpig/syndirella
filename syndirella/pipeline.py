@@ -218,10 +218,16 @@ class PipelineConfig:
                 )
 
         if self.budget is not None:
-            if not 0 < float(self.budget) <= 1:
+            # A fraction of the space, or an absolute number of products. Both
+            # are post-warmup; resolve_budget owns the rule and the edge cases.
+            b = float(self.budget)
+            if b <= 0:
+                raise ValueError(f"--budget must be positive, got {self.budget}.")
+            if b > 1 and abs(b - round(b)) > 1e-9:
                 raise ValueError(
-                    f"--budget is a fraction of the enumerated space and must be in (0, 1], "
-                    f"got {self.budget}."
+                    f"--budget above 1 is an absolute number of products and must be a whole "
+                    f"number, got {self.budget}. For a fraction of the space, pass a value "
+                    f"in (0, 1]."
                 )
             if not self.sampling:
                 logger.warning(
