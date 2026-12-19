@@ -663,3 +663,57 @@ class TestGninaRunsAsASubprocess(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGninaVersionTrap(unittest.TestCase):
+    """A GNINA older than 1.3 has no 'fast' model and must not fail quietly.
+
+    `--cnn fast` is a knowledge-distilled model added in GNINA 1.3. Against 1.1
+    the binary answers "Usage error: Invalid model name: fast", exits 1 and
+    writes an empty SDF. score_cnn_vs used to log a warning and return {}, so
+    every pose scored NaN and the run still exited 0 -- a whole screen's worth
+    of nothing that looked like a successful run.
+
+    Verified against the real binary (gnina v1.1, master:33846ee) under an
+    emulated amd64 container before this test was written; the test uses a stub
+    so it costs milliseconds rather than minutes.
+    """
+
+    _REJECTING_GNINA = (
+        "import sys\n"
+        "sys.stderr.write('Usage error: Invalid model name: fast\\n')\n"
+        "sys.exit(1)\n"
+    )
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.gnina = os.path.join(self.tmpdir, 'gnina')
+        script = os.path.join(self.tmpdir, 'reject.py')
+        with open(script, 'w') as fh:
+            fh.write(self._REJECTING_GNINA)
+        with open(self.gnina, 'w') as fh:
+            fh.write(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        os.chmod(self.gnina, 0o755)
+        self.receptor = os.path.join(self.tmpdir, 'receptor.pdb')
+        with open(self.receptor, 'w') as fh:
+            fh.write('ATOM      1  CA  ALA A   1       0.000   0.000   0.000\nEND\n')
+        self.pose = os.path.join(self.tmpdir, 'pose.sdf')
+        _write_pose(self.pose)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_an_invalid_model_raises_instead_of_scoring_everything_nan(self):
+        with mock.patch.dict(os.environ, {gnina.GNINA_PATH_ENV: self.gnina}):
+            with self.assertRaises(RuntimeError) as ctx:
+                gnina.score_cnn_vs([self.pose], receptor_path=self.receptor, cnn='fast')
+        self.assertIn('Invalid model name', str(ctx.exception))
+
+    def test_the_error_names_the_version_requirement_and_a_way_out(self):
+        """The message has to be actionable: a user cannot guess '1.3'."""
+        with mock.patch.dict(os.environ, {gnina.GNINA_PATH_ENV: self.gnina}):
+            with self.assertRaises(RuntimeError) as ctx:
+                gnina.score_cnn_vs([self.pose], receptor_path=self.receptor, cnn='fast')
+        message = str(ctx.exception)
+        self.assertIn('1.3', message)
+        self.assertIn('crossdock_default2018', message)

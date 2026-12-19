@@ -33,9 +33,29 @@ extra.
 Requirements
 ============
 
-GNINA is distributed for **Linux on x86_64 with an NVIDIA GPU** (CUDA 12.0 or
-newer). There is no macOS build and no arm64/Apple Silicon build, so on an Apple
-Silicon Mac you cannot run it natively -- use a Linux machine or a cluster.
+**GNINA 1.3 or newer.** Syndirella asks for ``--cnn fast``, a knowledge-distilled
+model introduced in GNINA 1.3 for high-throughput screening. Older builds do not
+have it: GNINA 1.1 answers ``Usage error: Invalid model name: fast`` and writes
+an empty output file. Syndirella raises on that rather than returning no scores,
+because otherwise every pose would score ``NaN`` and the run would still exit 0.
+If you are stuck on an older build, pass a model it does have --
+``crossdock_default2018`` is present in every 1.x release -- but note that the
+preprint's numbers used ``fast``.
+
+GNINA is distributed for **Linux on x86_64**. There is no macOS build and no
+arm64/Apple Silicon build.
+
+An NVIDIA GPU is strongly recommended but is **not required to score**: GNINA
+takes a ``--no_gpu`` flag and warns ``No GPU detected. CNN scoring will be slow``
+before carrying on. Scoring a few poses on CPU is therefore possible on any
+x86_64 Linux machine, which is enough to check your installation works. It is far
+too slow for a screen.
+
+On an Apple Silicon Mac you cannot run GNINA natively. An emulated ``linux/amd64``
+container works for a smoke test -- Colima with Apple's virtualisation framework
+and Rosetta (``colima start --vm-type vz --vz-rosetta``) runs the official image
+and produces correct ``CNN_VS`` values -- but it is far slower than native and is
+not a way to score a real screen.
 
 Installing GNINA
 ================
@@ -55,6 +75,9 @@ Pick whichever suits your machine. Upstream recommends the prebuilt binary.
 .. code-block:: bash
 
    docker pull gnina/gnina:latest     # linux/amd64 only, and a large image
+
+Use ``latest`` or an explicit ``v1.3.x`` tag. Do **not** use ``v1.1``, ``v1.0``
+or ``1.0.3``: those predate the ``fast`` model and will fail as described above.
 
 **3. Singularity / Apptainer (what the preprint used, on an HPC cluster)**
 
@@ -132,3 +155,35 @@ bad pose.
    0.006 to 4.5, with 13% of poses above 1. Scores from a run with GNINA are
    therefore not on the same scale as scores from a run without it, and the two
    should not be pooled or compared.
+
+What has been tested
+====================
+
+So the claims above can be taken at face value, here is exactly what was
+verified and what was not.
+
+Verified, against the real GNINA binary (``gnina v1.1``, ``master:33846ee``,
+in an emulated ``linux/amd64`` container on an Apple Silicon Mac):
+
+* GNINA runs and scores real Fragmenstein-placed poses with ``--score_only``.
+* The output SDF carries ``CNN_VS``, and it is the product of the other two
+  fields: ``0.6342216730 x 6.0373134613 = 3.8289949894``.
+* Syndirella's own wrapper finds the binary through ``GNINA_PATH``, runs it,
+  and maps every score back to the right pose -- 4 of 4 real poses scored, with
+  values identical to those GNINA printed when run by hand.
+* ``--cnn fast`` is rejected by GNINA 1.1, and Syndirella raises rather than
+  silently returning no scores.
+* CPU-only scoring works: ``--no_gpu`` warns and proceeds.
+
+Not verified:
+
+* The GPU path, and anything about speed on real hardware.
+* The prebuilt ``gnina.cuda12.8.static`` binary (the URL returns HTTP 200 and
+  ``--version`` is a real flag, but it was never executed).
+* GNINA 1.3 specifically. The version requirement above is derived from the 1.3
+  release notes and paper, and from 1.1 rejecting the flag -- not from a
+  successful 1.3 run.
+* The Singularity route. The preprint's own job scripts point at a local
+  ``gnina_singularity.sif`` whose version was never recorded, so the exact
+  build behind the published numbers is not known. It must have been 1.3 or
+  newer, since those runs used ``--cnn fast``.

@@ -16,6 +16,16 @@ The paper rescored placed poses with
 and read the `CNN_VS` property off each output molecule. `--score_only` means
 no minimisation: the pose Fragmenstein produced is scored as placed, which is
 what makes it a rescoring of the placement rather than a separate docking.
+
+**GNINA 1.3 or newer is required.** `--cnn fast` is a knowledge-distilled model
+introduced in 1.3 for high-throughput screening; GNINA 1.1 and 1.0 answer
+"Invalid model name: fast" and write an empty output file. Verified against
+gnina v1.1 (master:33846ee), which lists only the default2017/default2018/dense
+families. `score_cnn_vs` raises on that error rather than returning no scores,
+because otherwise an entire screen scores NaN and still exits 0.
+
+`CNN_VS` itself is `CNNscore * CNNaffinity`, confirmed against real output:
+0.6342216730 * 6.0373134613 = 3.8289949894.
 """
 
 from __future__ import annotations
@@ -159,6 +169,22 @@ def score_cnn_vs(
             return {}
 
         if proc.returncode != 0:
+            combined = ((proc.stderr or "") + (proc.stdout or "")).strip()
+            # A usage error is a misconfiguration: it will fail identically for
+            # every batch of every run, so absorbing it means a whole screen
+            # scores NaN while exiting 0. The one that actually bites is
+            # `--cnn fast` against GNINA < 1.3, which has no model of that name
+            # -- GNINA answers "Invalid model name: fast" and writes an empty
+            # SDF. Raise instead, naming the version requirement.
+            if "Invalid model name" in combined or "Usage error" in combined:
+                raise RuntimeError(
+                    f"GNINA rejected the command as invalid, so no pose can ever be "
+                    f"scored: {combined[:300]}\n"
+                    f"The default model '--cnn fast' is a knowledge-distilled model "
+                    f"added in GNINA 1.3; earlier versions (1.1, 1.0) do not have it "
+                    f"and will fail exactly like this. Install GNINA 1.3 or newer, or "
+                    f"pass a model your build has, e.g. cnn='crossdock_default2018'."
+                )
             logger.warning(
                 "GNINA exited %d; no CNN_VS scores for this batch. stderr: %s",
                 proc.returncode, (proc.stderr or "").strip()[:500],
