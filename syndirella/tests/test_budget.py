@@ -150,3 +150,39 @@ class TestWarmupRoundsFlag(unittest.TestCase):
         sides = [['r'] * 35, ['r'] * 2278]
         self.assertEqual(estimate_warmup_cost(sides, 1), 2278)
         self.assertEqual(estimate_warmup_cost(sides, 3), 6834)
+
+
+class TestTsScoresWithAPoseEvaluator(unittest.TestCase):
+    """--sampling ts must get a pose evaluator, not PlacementEvaluator.
+
+    ts_main places its own products (fitter.fit_products) and then scores the
+    poses, so placement.evaluate_pose hands the evaluator a pose path and its
+    SMILES. PlacementEvaluator instead takes reagent SMILES and places products
+    itself, so it raised "needs r1_smiles and r2_smiles" for every pose. A real
+    run placed 2,642 products over fourteen hours, scored none, wrote a 1-byte
+    CSV and reported success.
+    """
+
+    def test_the_ts_branch_does_not_ask_for_placement_evaluator(self):
+        import inspect
+        import syndirella.sampling_methods.ts.pipeline_integration as pi
+        src = inspect.getsource(pi)
+        ts_branch = src.split("if method.lower() == 'ts':")[1].split("elif method.lower()")[0]
+        self.assertNotIn('"PlacementEvaluator"', ts_branch)
+        self.assertIn('_default_pose_evaluator(', ts_branch)
+
+    def test_evaluate_pose_passes_no_reagent_smiles(self):
+        """Why a PlacementEvaluator can never work there -- pins the reason."""
+        import inspect
+        from syndirella.sampling_methods import placement
+        src = inspect.getsource(placement.evaluate_pose)
+        self.assertNotIn('r1_smiles', src)
+
+    def test_a_pose_evaluator_accepts_what_evaluate_pose_sends(self):
+        """SucosEvaluator must tolerate the ddG/rmsd/LE kwargs it is handed."""
+        import inspect
+        from syndirella.sampling_methods.evaluators import SucosEvaluator
+        params = inspect.signature(SucosEvaluator.evaluate).parameters
+        self.assertTrue(any(p.kind == inspect.Parameter.VAR_KEYWORD
+                            for p in params.values()),
+                        "evaluate must take **kwargs to accept evaluate_pose's extras")

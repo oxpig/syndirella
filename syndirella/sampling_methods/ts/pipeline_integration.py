@@ -438,34 +438,39 @@ def run_ts_rws_pipeline_for_single_step(library,
                     _cfg.get("num_warmup_trials"), ts_warmup_rounds,
                 )
             # Without an evaluator ts_main returns an empty frame, so a run with
-            # no --ts_config would silently do nothing. Give it the same
-            # placement-backed evaluator the surrogate path builds, so
-            # `--sampling ts` works on a fresh target straight from the CLI.
+            # no --ts_config would silently do nothing.
+            #
+            # This has to be a *pose* evaluator, not PlacementEvaluator. The TS
+            # path places its products itself -- ts_main calls
+            # fitter.fit_products() and then scores the poses that come out --
+            # whereas PlacementEvaluator takes reagent SMILES and does the
+            # placement internally. Handing it to the TS path made
+            # placement.evaluate_pose raise "PlacementEvaluator.evaluate needs
+            # r1_smiles and r2_smiles" for every pose, because evaluate_pose
+            # passes a pose and its SMILES, not reagents. A full run therefore
+            # placed 2,642 products over fourteen hours, scored none of them,
+            # logged "No successful evaluations during warmup", ran all 200
+            # acquisition iterations against empty beliefs in 107 seconds, wrote
+            # a 1-byte results CSV and reported "Pipeline complete."
+            #
+            # _default_pose_evaluator gives the same objective the surrogate
+            # path scores with -- the paper's product score when GNINA is
+            # present, SuCOS alone when it is not.
             if not evaluator_class_name:
                 cfg = dict(ts_config_dict or {})
                 sampling_dir = os.path.join(output_dir, "ts")
                 os.makedirs(sampling_dir, exist_ok=True)
-                evaluator_class_name = "PlacementEvaluator"
-                evaluator_arg = build_placement_evaluator_arg(
+                _pose = _default_pose_evaluator(
                     cfg,
                     template_path=template_path,
                     hits_path=hits_path,
                     hits_names=hits_names,
-                    scaffold=scaffold,
-                    reaction_smarts=reaction_smarts,
-                    reaction_name=getattr(
-                        getattr(library, "reaction", None), "reaction_name", ""
-                    ) or "",
-                    output_dir=sampling_dir,
-                    route_uuid=route_uuid,
-                    atom_diff_min=atom_diff_min,
-                    atom_diff_max=atom_diff_max,
                 )
-                evaluator_arg["base_reactant_mols"] = get_base_reactant_mols_from_library(library)
-                evaluator_arg["scaffold_placements"] = scaffold_placements
+                evaluator_class_name = _pose["pose_evaluator_class_name"]
+                evaluator_arg = dict(_pose["pose_evaluator_arg"])
                 logger.info(
-                    "No evaluator configured; scoring Thompson sampling with "
-                    "PlacementEvaluator over Fragmenstein placements."
+                    "No evaluator configured; scoring Thompson sampling with %s "
+                    "over the poses TS places.", evaluator_class_name,
                 )
 
             # --budget used to stop here: num_iterations came from
