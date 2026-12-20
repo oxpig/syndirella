@@ -309,7 +309,7 @@ def _run_surrogate_al_for_single_step(
     if warmup_estimate > int(budget):
         logger.warning(
             "Warmup (about %d evaluations) costs more than the acquisition budget "
-            "(%d) on this reactant space. Lower warmup_matrix_rounds, or raise "
+            "(%d) on this reactant space. Lower --warmup_rounds, or raise "
             "--budget, if you would rather spend the placements on acquisition.",
             warmup_estimate, int(budget),
         )

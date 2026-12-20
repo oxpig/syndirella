@@ -68,4 +68,5 @@ def estimate_warmup_cost(reagent_lists: Sequence[Sequence[str]], rounds: int) ->
 def warmup_cost_detail(reagent_lists: Sequence[Sequence[str]], rounds: int) -> str:
     """The parenthetical for the cost line, naming where the number came from."""
     widest = max((len(side) for side in reagent_lists), default=0)
-    return f"{rounds} rounds x {widest} reagents on the widest side"
+    plural = "round" if int(rounds) == 1 else "rounds"
+    return f"{rounds} {plural} x {widest} reagents on the widest side"

@@ -300,7 +300,7 @@ def run_ts_pipeline(library,
     if total_warmup_iterations > num_iterations:
         logger.warning(
             "Warmup (about %d evaluations) costs more than the acquisition budget "
-            "(%d) on this reactant space. Lower warmup_matrix_rounds, or raise "
+            "(%d) on this reactant space. Lower --warmup_rounds, or raise "
             "--budget, if you would rather spend the placements on acquisition.",
             total_warmup_iterations, num_iterations,
         )

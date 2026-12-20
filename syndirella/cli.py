@@ -135,6 +135,14 @@ def config_parser(syndirella_base_path: str):
                              "ON TOP of this figure, not taken out of it; every run logs the "
                              "resulting total before it starts. Only meaningful with "
                              "--sampling ts or --sampling surrogate-al.")
+    pipeline_parser.add_argument('--warmup_rounds', type=int, default=None,
+                        help="Rounds of matrix warmup before acquisition begins (default 3). "
+                             "Each round costs about max(n_r1, n_r2) placements -- one pass "
+                             "over the wider reagent list -- so on a lopsided space warmup can "
+                             "cost far more than --budget itself. Lower it to 1 for a quick "
+                             "check, or raise it to give the surrogate more to learn from. "
+                             "Both --sampling ts and --sampling surrogate-al use this same rule. "
+                             "Only meaningful with --sampling.")
     pipeline_parser.add_argument('--ts_config', type=str, required=False,
                         help="Path to TS configuration file for TS sampling.")
     pipeline_parser.add_argument('--fragmenstein_expand_isomers', action='store_true',

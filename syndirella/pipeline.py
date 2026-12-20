@@ -109,7 +109,8 @@ class PipelineConfig:
     # Set when --sampling selected a sampling method, as opposed to it being
     # inferred from a config file. An explicit request must not fall back.
     sampling_explicit: bool = False
-    budget: Optional[float] = None      # fraction of the enumerated space to score
+    budget: Optional[float] = None      # fraction of the space, or an absolute count
+    warmup_rounds: Optional[int] = None  # matrix warmup rounds; None = the shared default
 
     def __post_init__(self):
         if self.additional_columns is None:
@@ -210,11 +211,17 @@ class PipelineConfig:
                 sampling_cfg['sampling_method'] = SAMPLING_CHOICES[choice]
                 if self.budget is not None:
                     sampling_cfg['budget'] = float(self.budget)
+                if self.warmup_rounds is not None:
+                    # The same key both samplers read, so --warmup_rounds means
+                    # the same thing whichever one was asked for.
+                    sampling_cfg['warmup_matrix_rounds'] = int(self.warmup_rounds)
                 self.ts_config_dict = sampling_cfg
                 logger.info(
-                    "Reactant-space sampling enabled by --sampling %s (budget=%s).",
+                    "Reactant-space sampling enabled by --sampling %s (budget=%s, "
+                    "warmup_rounds=%s).",
                     choice,
                     f"{float(self.budget):g}" if self.budget is not None else "default",
+                    self.warmup_rounds if self.warmup_rounds is not None else "default",
                 )
 
         if self.budget is not None:
@@ -232,6 +239,19 @@ class PipelineConfig:
             if not self.sampling:
                 logger.warning(
                     "--budget has no effect without --sampling ts or --sampling surrogate-al."
+                )
+
+        if self.warmup_rounds is not None:
+            if int(self.warmup_rounds) < 1:
+                raise ValueError(
+                    f"--warmup_rounds must be at least 1, got {self.warmup_rounds}. "
+                    f"Sampling needs some warmup to have anything to learn from; to skip "
+                    f"sampling entirely, omit --sampling."
+                )
+            if not self.sampling:
+                logger.warning(
+                    "--warmup_rounds has no effect without --sampling ts or "
+                    "--sampling surrogate-al."
                 )
 
         # Validate reagent files if specified
@@ -267,6 +287,7 @@ class PipelineConfig:
                 substructure_check_products=settings.get('substructure_check_products', False),
                 sampling=settings.get('sampling'),
                 budget=settings.get('budget'),
+                warmup_rounds=settings.get('warmup_rounds'),
                 use_ts_rws=settings.get('use_ts_rws', False),
                 ts_rws_method=settings.get('ts_rws_method', 'ts'),
                 ts_rws_num_iterations=settings.get('ts_rws_num_iterations', 1000),

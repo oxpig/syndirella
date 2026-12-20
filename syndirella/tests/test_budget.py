@@ -100,3 +100,53 @@ class TestTsHonoursTheBudget(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestWarmupRoundsFlag(unittest.TestCase):
+    """--warmup_rounds, the other half of what a run costs.
+
+    --budget sizes acquisition only. Warmup was reachable only through a JSON
+    config, so on the 35 x 2278 validation space `--budget 200` still cost 7,034
+    placements -- warmup was 97% of the run and the user had no way to change it
+    from the command line.
+    """
+
+    @staticmethod
+    def _config(tmp, **kw):
+        from syndirella.tests.test_sampling_dispatch import _make_config
+        return _make_config(tmp, **kw)
+
+    def test_it_reaches_the_shared_config_key(self):
+        """Both samplers read warmup_matrix_rounds; the flag must set that."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp, sampling='surrogate-al', warmup_rounds=1)
+        self.assertEqual(cfg.ts_config_dict['warmup_matrix_rounds'], 1)
+
+    def test_it_reaches_the_ts_path_too(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp, sampling='ts', warmup_rounds=2)
+        self.assertEqual(cfg.ts_config_dict['warmup_matrix_rounds'], 2)
+
+    def test_omitting_it_leaves_the_default_alone(self):
+        """Absent means absent, not 3: the samplers own the default."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp, sampling='surrogate-al')
+        self.assertNotIn('warmup_matrix_rounds', cfg.ts_config_dict or {})
+
+    def test_zero_rounds_is_refused(self):
+        """No warmup means no training data, and a run that exits 0 regardless."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as ctx:
+                self._config(tmp, sampling='ts', warmup_rounds=0)
+        self.assertIn('at least 1', str(ctx.exception))
+
+    def test_one_round_costs_a_single_pass_over_the_wide_side(self):
+        """What the flag buys, in placements."""
+        from syndirella.sampling_methods.warmup import estimate_warmup_cost
+        sides = [['r'] * 35, ['r'] * 2278]
+        self.assertEqual(estimate_warmup_cost(sides, 1), 2278)
+        self.assertEqual(estimate_warmup_cost(sides, 3), 6834)

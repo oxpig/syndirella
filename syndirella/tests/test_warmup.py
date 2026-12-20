@@ -93,6 +93,9 @@ class TestWarmupCost(unittest.TestCase):
         self.assertIn('3 rounds', detail)
         self.assertIn('2278', detail)
 
+    def test_one_round_is_singular(self):
+        self.assertIn('1 round x', warmup_cost_detail([['r'], ['r'] * 9], 1))
+
     def test_default_rounds_matches_surrogate_al(self):
         self.assertEqual(DEFAULT_WARMUP_MATRIX_ROUNDS, 3)
 
