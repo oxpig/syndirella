@@ -151,6 +151,67 @@ def read_reagents(reagent_file_list: List[str],
     return reagents
 
 
+def _reaction_match_column(df, prefix: str) -> Optional[str]:
+    """
+    The column recording how many times this position's reaction template
+    matches each reagent, e.g. 'r2_Amide_Schotten-Baumann_with_amine_num_matches'.
+
+    Only columns for THIS position count: an r1 frame also carries the r2 flag.
+    Returns None when the frame does not carry exactly one such column, in which
+    case the caller keeps every reagent rather than guess.
+    """
+    candidates = [
+        c for c in getattr(df, "columns", [])
+        if c.startswith(f"{prefix}_") and c.endswith("_num_matches")
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _drop_unreactive_reagents(df, prefix: str):
+    """
+    Drop reagents the reaction template cannot act on.
+
+    The database search returns analogues by similarity, so a good share of them
+    do not carry the group the reaction needs. The library already computes and
+    stores that as <prefix>_<reaction>_num_matches, but sampling used to read
+    only <prefix>_smiles and so spent picks on reagents that can never form a
+    product. On the EV-A71 2A validation series 1,411 of 2,278 r2 reagents had
+    num_matches == 0, and across 2,642 attempts not one of them ever yielded a
+    product: the stored count is an exact predictor, not a heuristic.
+
+    Dropping them also makes the product space honest. That series' space is
+    35 x 867 = 30,345 reactive combinations, not 35 x 2,278 = 79,730, so a
+    budget quoted as a fraction of the space was measured against a denominator
+    2.6x too large.
+
+    Returns (frame, n_before, n_after); the frame is unchanged when the library
+    carries no usable count column.
+    """
+    n_before = len(df)
+    column = _reaction_match_column(df, prefix)
+    if column is None:
+        logger.info(
+            "Library analogues for %s carry no reaction-match count; keeping all "
+            "%d reagent(s). Sampling may spend picks on reagents the reaction "
+            "cannot act on.", prefix, n_before,
+        )
+        return df, n_before, n_before
+
+    counts = pd.to_numeric(df[column], errors="coerce").fillna(0)
+    reactive = df[counts > 0]
+    n_after = len(reactive)
+    if n_after < n_before:
+        logger.info(
+            "%s: keeping %d of %d reagent(s) that the reaction can act on "
+            "(%d dropped with %s == 0; they cannot form a product).",
+            prefix, n_after, n_before, n_before - n_after, column,
+        )
+    else:
+        logger.info("%s: all %d reagent(s) can take part in the reaction.",
+                    prefix, n_before)
+    return reactive, n_before, n_after
+
+
 def get_reagent_lists_from_library(library) -> Optional[List[List[str]]]:
     """
     Extract per-position reagent SMILES from a Library's analogue frames.
@@ -171,6 +232,7 @@ def get_reagent_lists_from_library(library) -> Optional[List[List[str]]]:
         return None
 
     reagent_lists: List[List[str]] = []
+    nominal_counts: List[int] = []
     for prefix in sorted(frames.keys()):
         entry = frames[prefix]
         df = entry[0] if isinstance(entry, tuple) else entry
@@ -178,9 +240,20 @@ def get_reagent_lists_from_library(library) -> Optional[List[List[str]]]:
         if df is None or column not in getattr(df, "columns", []):
             logger.warning("Library analogues for %s have no %s column.", prefix, column)
             return None
-        smiles = df[column].dropna().astype(str).unique().tolist()
+        # Reagents the reaction cannot act on can never form a product, so
+        # they must not reach the sampler or the space-size arithmetic.
+        reactive_df, n_before, n_after = _drop_unreactive_reagents(df, prefix)
+        nominal_counts.append(n_before)
+        smiles = reactive_df[column].dropna().astype(str).unique().tolist()
         if not smiles:
-            logger.warning("Library analogues for %s are empty.", prefix)
+            if n_before:
+                logger.warning(
+                    "Library analogues for %s have %d reagent(s) but none that "
+                    "the reaction can act on; sampling has nothing to explore.",
+                    prefix, n_before,
+                )
+            else:
+                logger.warning("Library analogues for %s are empty.", prefix)
             return None
         reagent_lists.append(smiles)
 
@@ -190,6 +263,29 @@ def get_reagent_lists_from_library(library) -> Optional[List[List[str]]]:
             len(reagent_lists),
         )
         return None
+
+    # State both sizes once, so a budget given as a fraction of "the space" is
+    # never ambiguous about which space it is a fraction of.
+    reactive_space = 1
+    for lst in reagent_lists:
+        reactive_space *= len(lst)
+    nominal_space = 1
+    for n in nominal_counts:
+        nominal_space *= n
+    if nominal_space != reactive_space:
+        logger.info(
+            "Reactive product space: %d combination(s) (%s), down from %d before "
+            "unreactive reagents were dropped. --budget is a fraction of the "
+            "reactive space.",
+            reactive_space,
+            " x ".join(str(len(lst)) for lst in reagent_lists),
+            nominal_space,
+        )
+    else:
+        logger.info(
+            "Product space: %d combination(s) (%s).",
+            reactive_space, " x ".join(str(len(lst)) for lst in reagent_lists),
+        )
     return reagent_lists
 
 
