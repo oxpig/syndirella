@@ -343,16 +343,22 @@ class TestTsGetsADefaultEvaluator(unittest.TestCase):
             self.pi.run_ts_rws_pipeline_for_single_step(**kwargs)
         return captured
 
-    def test_placement_evaluator_is_supplied_by_default(self):
+    def test_a_pose_evaluator_is_supplied_by_default(self):
+        """It must be a pose evaluator, not PlacementEvaluator.
+
+        This test used to assert PlacementEvaluator, which is how the bug
+        survived: ts_main places its own products and then scores the poses, so
+        the evaluator it needs takes a pose, while PlacementEvaluator takes
+        reagent SMILES and places them itself. Asserting the wrong half kept the
+        suite green while every real run scored nothing.
+        """
         captured = self._run()
-        self.assertEqual(captured.get("evaluator_class_name"), "PlacementEvaluator")
+        self.assertNotEqual(captured.get("evaluator_class_name"), "PlacementEvaluator")
+        # No GNINA in the test environment, so SuCOS alone is the objective.
+        self.assertEqual(captured.get("evaluator_class_name"), "SucosEvaluator")
         arg = captured.get("evaluator_arg") or {}
-        self.assertEqual(arg.get("template_path"), "/tmp/t.pdb")
         self.assertEqual(arg.get("hits_path"), "/tmp/h.sdf")
         self.assertEqual(arg.get("hits_names"), ["hit1"])
-        self.assertEqual(arg.get("scaffold"), "CCO")
-        self.assertEqual(arg.get("reaction_name"), "Amidation")
-        self.assertEqual(arg.get("aggregate"), "max")
 
     def test_an_explicit_evaluator_is_left_alone(self):
         """A --ts_config naming an evaluator must still win."""

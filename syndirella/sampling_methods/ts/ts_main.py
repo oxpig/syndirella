@@ -124,14 +124,27 @@ def run_ts_pipeline(library,
             evaluator = evaluator_class(evaluator_arg)
             logger.info(f"Loaded evaluator: {evaluator_class_name}")
         except Exception as e:
-            logger.error(f"Failed to load evaluator {evaluator_class_name}: {e}")
-            logger.error("TS pipeline will not run without evaluator")
-            return pd.DataFrame()
-    
+            # A named evaluator that will not import or construct is a
+            # configuration error: it fails identically on every retry, so
+            # returning an empty frame means the run scores nothing and still
+            # reports success.
+            raise ValueError(
+                f"Could not load the evaluator '{evaluator_class_name}' for Thompson "
+                f"sampling: {e}. Check the name against the classes in "
+                f"syndirella.sampling_methods.evaluators, and that its arguments are "
+                f"the ones it expects."
+            ) from e
+
     if evaluator is None:
-        logger.warning("No evaluator provided. TS pipeline requires an evaluator.")
-        logger.warning("TS pipeline is a placeholder implementation")
-        return pd.DataFrame()
+        # Previously this logged "TS pipeline is a placeholder implementation"
+        # and returned an empty frame. There is nothing placeholder about it --
+        # the pipeline is real and simply cannot score without an evaluator, so
+        # say that and stop.
+        raise ValueError(
+            "Thompson sampling needs a pose evaluator and none was given. "
+            "Pass --sampling ts, which builds one, or name "
+            "pose_evaluator_class_name in a --ts_config."
+        )
     
     # Use filtered reagent lists if provided, otherwise load from files
     reagent_lists = None

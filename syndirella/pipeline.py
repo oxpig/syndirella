@@ -35,6 +35,38 @@ logger = logging.getLogger(__name__)
 # --sampling values and the pipeline method each selects. Omitting --sampling
 # entirely is the original Syndirella-1 size-threshold behaviour; there is no
 # 'size' value, because naming the default as a sampler implied it was one.
+def _count_scored_products(results_df) -> int:
+    """How many products a sampling run actually scored.
+
+    An empty frame is the obvious failure, but not the only one: a frame can
+    carry a row per attempted product with a NaN score in every one of them,
+    which is what a broken evaluator produces. Both mean nothing was scored.
+
+    Counts finite values in whichever score column the frame carries -- the TS
+    results use 'score', the surrogate loop 'observed_score'. A frame with rows
+    but no recognisable score column counts as scored, because the caller
+    cannot tell a renamed column from a failed run and should not stop a
+    working pipeline over a guess.
+    """
+    if results_df is None:
+        return 0
+    try:
+        if len(results_df) == 0:
+            return 0
+    except TypeError:
+        return 0
+
+    for column in ("observed_score", "score"):
+        if column in getattr(results_df, "columns", ()):
+            values = pd.to_numeric(results_df[column], errors="coerce")
+            # Infinity is not a score either: it is what a divide-by-zero or
+            # an unguarded ratio produces, and it would pass a notna() check.
+            finite = values.notna() & values.abs().ne(float("inf"))
+            return int(finite.sum())
+
+    return len(results_df)
+
+
 SAMPLING_CHOICES = {
     'ts': 'ts',
     'surrogate-al': 'surrogate_al',
@@ -481,6 +513,30 @@ def elaborate_from_cobbler_workshops(cobbler_workshops: List[CobblersWorkshop],
                     )
                     
                     logger.info(f"TS/RWS completed. Found {len(results_df)} evaluated products.")
+
+                    # A sampling run that scored nothing is a failed run, not an
+                    # empty one. Every layer below here reports a per-item
+                    # failure as a warning and carries on, so a broken evaluator,
+                    # an unreadable pose or a mismatched call signature produces
+                    # an empty frame rather than an exception -- and without this
+                    # check the pipeline then logs "Pipeline complete." over a
+                    # 1-byte results CSV. That happened: a --sampling ts run
+                    # placed 2,642 products over fourteen hours, scored none of
+                    # them, and exited 0.
+                    _scored = _count_scored_products(results_df)
+                    if sampling_explicit and _scored == 0:
+                        raise SamplingProducedNothingError(
+                            method=ts_rws_method,
+                            n_rows=len(results_df),
+                            output_dir=workshop.output_dir,
+                        )
+                    if _scored == 0:
+                        logger.warning(
+                            "Reactant-space sampling scored 0 products. Check the log above "
+                            "for per-pose warnings; the run continues only because "
+                            "--sampling was not requested explicitly."
+                        )
+
                     use_ts_rws_for_this_workshop = True
                     
                     # TODO: Convert TS/RWS results to structured output format
