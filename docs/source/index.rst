@@ -24,6 +24,7 @@ Syndirella (Synthetically Directed Elaborations) is a tool for generating and sc
    Retrosynthesis <retrosynthesis>
    Database Search <database_search>
    Scoring with GNINA <scoring_with_gnina>
+   Preprint scaffolds <preprint_scaffolds>
    Running on HPC <running_on_HPC>
    Definitions <definitions>
 
