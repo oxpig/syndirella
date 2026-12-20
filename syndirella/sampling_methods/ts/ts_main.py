@@ -328,8 +328,11 @@ def run_ts_pipeline(library,
             "--budget, if you would rather spend the placements on acquisition.",
             total_warmup_iterations, num_iterations,
         )
-    logger.info(f"Starting TS iterations: warmup + {num_iterations} main iterations")
-    logger.info(f"Each iteration will evaluate 1 product (1 reagent from each position)")
+    logger.info(
+        f"Starting TS iterations: warmup + {num_iterations} scored products "
+        f"from acquisition"
+    )
+    logger.info(f"Each iteration evaluates 1 product (1 reagent from each position)")
     
     logger.info(f"Warmup configuration (matrix warmup, as in surrogate AL):")
     logger.info(f"  - Rounds: {rounds}")
@@ -337,8 +340,16 @@ def run_ts_pipeline(library,
     for i, reagent_list in enumerate(reagent_lists):
         logger.info(f"  - Component {i+1}: {len(reagent_list)} reagents")
     logger.info(f"  - Total warmup iterations: {total_warmup_iterations}")
-    logger.info(f"  - Main TS iterations: {num_iterations}")
-    logger.info(f"  - Total iterations: {total_warmup_iterations + num_iterations}")
+    logger.info(f"  - Acquisition budget: {num_iterations} scored product(s)")
+    # Not a total: the budget counts products scored, and a pick can score
+    # nothing, so acquisition may attempt more picks than the budget. Promising
+    # a single figure here would understate a run that has to work for its
+    # budget, so state the floor and the ceiling.
+    logger.info(
+        f"  - Placements: at least {total_warmup_iterations + num_iterations}, "
+        f"up to {total_warmup_iterations + num_iterations * ACQUISITION_ATTEMPT_MULTIPLIER} "
+        f"if most acquisition picks score nothing"
+    )
     
     # Track scores per reagent (keyed by position and SMILES)
     # Structure: reagent_scores[position_idx][smiles] = list of scores
