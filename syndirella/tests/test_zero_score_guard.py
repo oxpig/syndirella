@@ -98,3 +98,75 @@ class TestTheGuardIsWired(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestScoredFractionReporting(unittest.TestCase):
+    """"Scored N of M", and a warning when M dwarfs N.
+
+    The zero-scores guard catches a total collapse. This catches the partial
+    kind: a run where some systematic cause silently NaNs a large share of
+    poses looks exactly like a run where that share of reagent pairs genuinely
+    does not react, because evaluators return NaN with no log of their own in
+    half the places they return it.
+    """
+
+    def setUp(self):
+        from syndirella.sampling_methods import placement
+        self.placement = placement
+
+    def _capture(self, n_scored, n_attempted, context='Warmup'):
+        with self.assertLogs('syndirella.sampling_methods.placement', level='INFO') as cm:
+            self.placement.report_scored_fraction(
+                n_scored, n_attempted, context=context)
+        return cm.output
+
+    def test_the_real_warmup_rate_does_not_warn(self):
+        """37% is normal: most random reagent pairs do not enumerate or place.
+
+        Measured in the SuCOS validation run: 848/2278, 818/2215, 797/2132.
+        A threshold that fires here would be ignored within one run.
+        """
+        for scored, attempted in [(848, 2278), (818, 2215), (797, 2132)]:
+            out = self._capture(scored, attempted)
+            self.assertFalse(any('WARNING' in line for line in out),
+                             f"{scored}/{attempted} is a normal warmup rate")
+
+    def test_the_real_acquisition_rate_does_not_warn(self):
+        """83-98% in the same run."""
+        for scored, attempted in [(390, 398), (331, 398)]:
+            out = self._capture(scored, attempted)
+            self.assertFalse(any('WARNING' in line for line in out))
+
+    def test_a_collapse_warns(self):
+        out = self._capture(12, 2278)
+        warnings = [line for line in out if 'WARNING' in line]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('0.5%', warnings[0])
+        self.assertIn('20% floor', warnings[0])
+
+    def test_scoring_none_says_so_distinctly(self):
+        """Zero has its own message: the cause is systematic, not marginal."""
+        out = self._capture(0, 2642)
+        warnings = [line for line in out if 'WARNING' in line]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('scored none of 2642', warnings[0])
+        self.assertIn('right kind for this path', warnings[0])
+
+    def test_the_ratio_is_always_reported_even_when_healthy(self):
+        """The shape of a run should be readable from its log without grepping."""
+        out = self._capture(390, 398)
+        self.assertTrue(any('scored 390 of 398 (98.0%)' in line for line in out))
+
+    def test_nothing_attempted_is_not_a_division_error(self):
+        out = self._capture(0, 0)
+        self.assertTrue(any('nothing was attempted' in line for line in out))
+
+    def test_the_threshold_sits_below_the_measured_warmup_rate(self):
+        """Pins the relationship the threshold depends on."""
+        self.assertLess(self.placement.LOW_SCORE_FRACTION_WARNING, 848 / 2278)
+
+    def test_the_ts_warmup_path_reports_too(self):
+        """It had no tally: the collapse was only visible by counting warnings."""
+        import inspect
+        import syndirella.sampling_methods.ts.ts_main as ts_main
+        self.assertIn('report_scored_fraction', inspect.getsource(ts_main))

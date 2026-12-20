@@ -814,6 +814,16 @@ def _precalculate_warmup_products(reagent_lists: List[List[str]],
     # Convert to list of lists (one per iteration)
     num_combinations = len(all_warmup_combinations)
     warmup_results = [results_by_iteration[i] for i in range(num_combinations)]
+
+    # This loop had no tally of its own. The run that scored nothing produced
+    # 2,576 identical per-pose warnings and no summary, so the collapse was
+    # only visible by counting warnings in a 76,000-line log.
+    placement.report_scored_fraction(
+        sum(len(r) for r in warmup_results),
+        total_placements,
+        context="Warmup poses",
+        log=logger,
+    )
     
     # Clean up large objects
     del all_products

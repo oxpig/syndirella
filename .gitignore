@@ -40,3 +40,5 @@ aizynth/
 docs/build
 # Test run artefacts
 /syndirella/tests/outputs/
+
+/manuscript

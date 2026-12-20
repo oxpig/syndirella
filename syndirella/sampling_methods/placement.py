@@ -211,6 +211,56 @@ def resolve_pose_path(row, placement_output_dir: Optional[str] = None) -> Option
     return pose_path
 
 
+#: Below this fraction of attempted products scoring, say so loudly.
+#:
+#: Chosen from the SuCOS validation run, where legitimate rates are high enough
+#: that a tighter threshold would cry wolf every batch: matrix warmup scored
+#: 848/2278, 818/2215 and 797/2132 -- about 37% -- because most random reagent
+#: pairs either do not enumerate into a product or fail to place, while
+#: acquisition batches scored 83-98%. So 37% is normal and 20% is not.
+#:
+#: Zero scored is handled separately and more severely: the pipeline raises
+#: SamplingProducedNothingError for an explicit --sampling run.
+LOW_SCORE_FRACTION_WARNING = 0.20
+
+
+def report_scored_fraction(n_scored: int, n_attempted: int, *, context: str,
+                           log=logger) -> None:
+    """Say how many products of those attempted actually got a score.
+
+    Silent partial failure is the gap this closes. A run where 40% of poses
+    score NaN for a systematic reason looks exactly like a run where 40% of
+    reagent pairs genuinely do not react, and evaluators return NaN with no log
+    of their own in half the places they return it. Printing the ratio every
+    time makes the shape of a run visible in its log; warning under a threshold
+    makes a collapse visible without reading it.
+    """
+    if n_attempted <= 0:
+        log.warning("%s: nothing was attempted, so nothing could be scored.", context)
+        return
+
+    fraction = n_scored / n_attempted
+    log.info("%s: scored %d of %d (%.1f%%).", context, n_scored, n_attempted,
+             100.0 * fraction)
+
+    if n_scored == 0:
+        log.warning(
+            "%s: scored none of %d attempted. Every pose was dropped or returned "
+            "no score -- look for repeated per-pose warnings above, and check the "
+            "evaluator is the right kind for this path.",
+            context, n_attempted,
+        )
+    elif fraction < LOW_SCORE_FRACTION_WARNING:
+        log.warning(
+            "%s: only %d of %d attempted products scored (%.1f%%, below the %.0f%% "
+            "floor). Some pairs legitimately fail to enumerate or place, but this "
+            "is low enough to suspect a systematic cause -- an evaluator returning "
+            "NaN, unreadable poses, or a missing input.",
+            context, n_scored, n_attempted, 100.0 * fraction,
+            100.0 * LOW_SCORE_FRACTION_WARNING,
+        )
+
+
 def evaluate_pose(
     row,
     pose_evaluator,
@@ -501,10 +551,8 @@ def place_and_score_pairs(
 
     reducer = AGGREGATORS[aggregate]
     results = {idx: float(reducer(scores)) for idx, scores in by_pair.items()}
-    logger.info(
-        "Scored %d of %d reactant combinations (%d poses).",
-        len(results),
-        len(pairs),
-        len(scored),
+    report_scored_fraction(
+        len(results), len(pairs),
+        context=f"Reactant combinations ({len(scored)} poses)",
     )
     return results
