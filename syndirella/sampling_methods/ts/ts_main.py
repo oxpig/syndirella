@@ -636,10 +636,11 @@ def run_ts_pipeline(library,
     if n_scored_acquisition < num_iterations:
         logger.warning(
             "Acquisition stopped at %d scored product(s), short of the budget of "
-            "%d, after %d picks (the attempt cap is %dx the budget). Most picks "
-            "enumerated a product that fell outside the atom-difference window, "
-            "so the reachable product space is smaller than the reagent counts "
-            "suggest. Widen --atom_diff_min/--atom_diff_max or lower --budget.",
+            "%d, after %d picks (the attempt cap is %dx the budget). Sampling "
+            "does not apply the atom-difference window, so the picks that scored "
+            "nothing failed to form a product under the reaction SMARTS or failed "
+            "to place. Check the reaction is right for these reagents, or lower "
+            "--budget.",
             n_scored_acquisition, num_iterations, iteration + 1,
             ACQUISITION_ATTEMPT_MULTIPLIER,
         )

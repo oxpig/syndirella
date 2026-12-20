@@ -27,7 +27,7 @@ from syndirella.route.CobblersWorkshop import CobblersWorkshop
 from syndirella.slipper.Slipper import Slipper
 from syndirella.slipper.SlipperFitter import SlipperFitter
 from syndirella.slipper import _placement_data as placement_data
-from syndirella.constants import DatabaseSearchTool, RetrosynthesisTool, DEFAULT_DATABASE_SEARCH_TOOL, DEFAULT_RETROSYNTHESIS_TOOL
+from syndirella.constants import DatabaseSearchTool, RetrosynthesisTool, DEFAULT_DATABASE_SEARCH_TOOL, DEFAULT_RETROSYNTHESIS_TOOL, ATOM_DIFF_MIN_DEFAULT, ATOM_DIFF_MAX_DEFAULT
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +285,21 @@ class PipelineConfig:
                     "--warmup_rounds has no effect without --sampling ts or "
                     "--sampling surrogate-al."
                 )
+
+        # The atom-difference window is a feature of hand-run elaboration, where
+        # it keeps products growing outward from the scaffold. Sampling explores
+        # the whole reactant space and scores every product it forms, so the
+        # window is not applied there -- say so rather than ignore it silently.
+        if self.sampling and (
+            self.atom_diff_min != ATOM_DIFF_MIN_DEFAULT
+            or self.atom_diff_max != ATOM_DIFF_MAX_DEFAULT
+        ):
+            logger.warning(
+                "--atom_diff_min/--atom_diff_max (%s/%s) are ignored under "
+                "--sampling %s: a sampler scores every product it forms, so the "
+                "atom-difference window is not applied to reagents or products.",
+                self.atom_diff_min, self.atom_diff_max, self.sampling,
+            )
 
         # Validate reagent files if specified
         if self.r1_file or self.r2_file:

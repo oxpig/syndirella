@@ -11,7 +11,7 @@ import sys
 import traceback
 from typing import Dict, Any
 
-from syndirella.constants import DatabaseSearchTool, RetrosynthesisTool, DEFAULT_DATABASE_SEARCH_TOOL, DEFAULT_RETROSYNTHESIS_TOOL
+from syndirella.constants import DatabaseSearchTool, RetrosynthesisTool, DEFAULT_DATABASE_SEARCH_TOOL, DEFAULT_RETROSYNTHESIS_TOOL, ATOM_DIFF_MIN_DEFAULT, ATOM_DIFF_MAX_DEFAULT
 
 
 class SyndirellaHelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
@@ -105,10 +105,13 @@ def config_parser(syndirella_base_path: str):
                         choices=[tool.value for tool in DatabaseSearchTool],
                         help="Database search tool to use.")
     pipeline_parser.add_argument('--profile', action='store_true', help="Run the pipeline with profiling.")
-    pipeline_parser.add_argument('--atom_diff_min', type=int, default=0,
-                        help="Minimum atom difference between elaborations and scaffold to keep.")
-    pipeline_parser.add_argument('--atom_diff_max', type=int, default=10,
-                        help="Maximum atom difference between elaborations and scaffold to keep.")
+    pipeline_parser.add_argument('--atom_diff_min', type=int, default=ATOM_DIFF_MIN_DEFAULT,
+                        help="Minimum atom difference between elaborations and scaffold to keep. "
+                             "IGNORED when --sampling is used: a sampler explores the whole "
+                             "reactant space and scores every product it forms.")
+    pipeline_parser.add_argument('--atom_diff_max', type=int, default=ATOM_DIFF_MAX_DEFAULT,
+                        help="Maximum atom difference between elaborations and scaffold to keep. "
+                             "IGNORED when --sampling is used, as --atom_diff_min is.")
     pipeline_parser.add_argument('--just_retro', action='store_true', help="Only run retrosynthesis querying of scaffolds.")
     pipeline_parser.add_argument('--no_scaffold_place', action='store_true',
                         help="Do not place scaffolds initially before elaborating.")

@@ -154,7 +154,10 @@ class SlipperSynthesizer:
         If skip_filtering is True, only copies the dataframes without filtering (reagents already filtered).
         """
         if self.skip_filtering:
-            self.logger.info("Skipping filtering - reagents already filtered for TS mode")
+            self.logger.info(
+            "Sampling mode: keeping all reagents; the atom-difference window "
+            "is not applied to reagents or to products."
+        )
             for key, value in self.library.analogues_dataframes.items():
                 reactant_prefix = key
                 df: pd.DataFrame = value[0].copy()
@@ -688,10 +691,25 @@ class SlipperSynthesizer:
         filt_products = products.drop_duplicates(ignore_index=True)
         if self.library.current_step == self.library.num_steps:  # only filter if final step
             if self.skip_filtering:
-                # TS mode: only filter by atom_diff_min, not atom_diff_max
-                self.logger.info(f'Cutting products with number of atoms difference below {self.atom_diff_min} to scaffold (TS mode: no max limit).')
-                filt_products = filt_products[filt_products['num_atom_diff'] >= self.atom_diff_min]
-                # Skip _print_diff in TS mode since reagents are already filtered
+                # Sampling mode: the atom-difference window is NOT applied at all.
+                # The window exists to keep hand-run elaborations growing outward
+                # from the scaffold. A sampler exploring reactant space must not
+                # have its budget spent on products the window would discard:
+                # note num_atom_diff is signed (product - scaffold), so the
+                # default atom_diff_min of 0 used to cut every product smaller
+                # than the scaffold. In one run that was 174 of 200 picks.
+                _would_cut = int(
+                    (
+                        (filt_products['num_atom_diff'] < self.atom_diff_min)
+                        | (filt_products['num_atom_diff'] > self.atom_diff_max)
+                    ).sum()
+                ) if 'num_atom_diff' in filt_products.columns else 0
+                self.logger.info(
+                    'Sampling mode: keeping all %d product(s) regardless of atom '
+                    'difference to scaffold (--atom_diff_min/--atom_diff_max are '
+                    'not applied; %d would have been cut).',
+                    len(filt_products), _would_cut,
+                )
             else:
                 # Normal mode: filter by both min and max
                 self.logger.info(f'Cutting products with number of atoms difference greater than {self.atom_diff_max} and '

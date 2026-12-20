@@ -243,10 +243,23 @@ class SlipperFitter:
             f"Total number of products with enumerated stereoisomers (unique name) found before cutting: {len(final_products)}")
         # cut rows with number of atoms difference greater than atom_diff_max
         if self.skip_pose_filtering:
-            # TS mode: only filter by atom_diff_min, not atom_diff_max
-            self.logger.info(f'Cutting products with number of atoms difference below {self.atom_diff_min} to scaffold (TS mode: no max limit).')
-            input_df = final_products[final_products['num_atom_diff'] >= self.atom_diff_min]
-            # Skip _print_diff in TS mode since reagents are already filtered
+            # Sampling mode: the atom-difference window is NOT applied at all.
+            # See SlipperSynthesizer.filter_products for why -- num_atom_diff is
+            # signed, so atom_diff_min=0 silently discarded every product
+            # smaller than the scaffold and spent sampling budget doing it.
+            _would_cut = int(
+                (
+                    (final_products['num_atom_diff'] < self.atom_diff_min)
+                    | (final_products['num_atom_diff'] > self.atom_diff_max)
+                ).sum()
+            ) if 'num_atom_diff' in final_products.columns else 0
+            self.logger.info(
+                'Sampling mode: placing all %d product(s) regardless of atom '
+                'difference to scaffold (--atom_diff_min/--atom_diff_max are '
+                'not applied; %d would have been cut).',
+                len(final_products), _would_cut,
+            )
+            input_df = final_products
         else:
             # Normal mode: filter by both min and max
             self.logger.info(f'Cutting products with number of atoms difference greater than {self.atom_diff_max} and '
