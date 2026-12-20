@@ -54,10 +54,47 @@ DEFAULT_RWS_GAMMA_DECAY = 0.97 # per-round multiplicative decay (exponential sch
 
 
 def load_evaluator(evaluator_class_name: str, evaluator_arg: Dict[str, Any]):
+    """
+    Build the evaluator named in the config.
+
+    When evaluator_arg carries `series_overrides`, one evaluator is built per
+    series and wrapped in a PerSeriesEvaluator. A paired run (across_series or
+    multitask) scores every series through one evaluator object, and a
+    placing evaluator holds a scaffold, a reaction and a template, so without
+    this every series would be scored against the first one's chemistry.
+
+    Each series' arguments are the shared ones updated by that series' entry,
+    so common settings (n_cores, aggregate, the pose evaluator) are written once.
+    """
     module = importlib.import_module("syndirella.sampling_methods.evaluators")
     evaluator_class = getattr(module, evaluator_class_name)
-    evaluator = evaluator_class(evaluator_arg)
-    return evaluator
+
+    overrides = None
+    if isinstance(evaluator_arg, dict):
+        overrides = evaluator_arg.get("series_overrides")
+    if not overrides:
+        return evaluator_class(evaluator_arg)
+
+    if not isinstance(overrides, dict):
+        raise ValueError(
+            "evaluator_arg.series_overrides must be a JSON object keyed by series_id."
+        )
+
+    shared = {k: v for k, v in evaluator_arg.items() if k != "series_overrides"}
+    per_series = {}
+    for sid, series_arg in overrides.items():
+        if not isinstance(series_arg, dict):
+            raise ValueError(
+                f"evaluator_arg.series_overrides[{sid}] must be a JSON object."
+            )
+        merged = dict(shared)
+        merged.update(series_arg)
+        per_series[sid] = evaluator_class(merged)
+    logger.info(
+        "Built one %s per series for %s.",
+        evaluator_class_name, sorted(per_series),
+    )
+    return module.PerSeriesEvaluator(per_series)
 
 
 def _stable_text_hash(text: str) -> int:
@@ -183,6 +220,29 @@ def validate_config(config: Dict[str, Any]) -> Dict[str, Any]:
     for req in required:
         if req not in config:
             raise ValueError(f"Config is missing required field: {req}")
+
+    # A paired run scores every series through one evaluator object. An
+    # evaluator that places its own products carries a scaffold, a reaction and
+    # a template, so without per-series arguments series B would be scored
+    # against series A's chemistry -- and silently, as NaNs rather than an
+    # error. Refuse the config instead.
+    from syndirella.sampling_methods.evaluators import SERIES_SPECIFIC_EVALUATORS
+
+    if (
+        mode in {"across_series", "multitask"}
+        and len(series) > 1
+        and config["evaluator_class_name"] in SERIES_SPECIFIC_EVALUATORS
+        and not (config.get("evaluator_arg") or {}).get("series_overrides")
+    ):
+        raise ValueError(
+            f"training_mode '{mode}' runs {len(series)} series through one "
+            f"{config['evaluator_class_name']}, which places its own products and "
+            f"so is tied to one scaffold, reaction and template. Give each series "
+            f"its own settings under evaluator_arg.series_overrides, keyed by "
+            f"series_id ({sorted(series_ids)}); shared settings stay alongside it. "
+            f"Without this every series would be scored against the first one's "
+            f"chemistry."
+        )
 
     # Hard requirement from requested ablation: at least one warmup trial per reagent.
     warmup_trials = _coerce_positive_int(config, "num_warmup_trials")

@@ -2482,3 +2482,93 @@ class SucosCnnVsEvaluator(SucosEvaluator):
             return float("nan")
 
         return float(sucos_score * cnn_vs)
+
+
+# Evaluators whose scoring depends on which series a product belongs to. A
+# paired run (training_mode across_series or multitask) scores several series
+# through one evaluator object, so these need per-series construction or they
+# would score every series against the first one's scaffold.
+SERIES_SPECIFIC_EVALUATORS = ("PlacementEvaluator",)
+
+
+class PerSeriesEvaluator:
+    """
+    Route scoring to one evaluator per series.
+
+    PlacementEvaluator holds a scaffold, a reaction and a protein template, and
+    its evaluate_batch used to drop the series_id it was handed. That is fine
+    for an independent run, where each series gets its own evaluator, but a
+    paired run scores every series through a single object: series B's reagent
+    pairs would have been placed against series A's scaffold under A's reaction.
+    Nothing would have raised -- the pairs would simply have failed to form a
+    product and come back NaN, or worse, formed the wrong one.
+
+    Built by load_evaluator when evaluator_arg carries `series_overrides`.
+    """
+
+    def __init__(self, evaluators_by_series: Dict[str, Any]):
+        if not evaluators_by_series:
+            raise ValueError(
+                "PerSeriesEvaluator needs at least one series' evaluator."
+            )
+        self._by_series: Dict[str, Any] = dict(evaluators_by_series)
+
+    @property
+    def counter(self) -> int:
+        total = 0
+        for ev in self._by_series.values():
+            value = getattr(ev, "counter", None)
+            if value is None:
+                value = getattr(ev, "num_evaluations", 0)
+            total += int(value or 0)
+        return total
+
+    @property
+    def series_ids(self) -> List[str]:
+        return sorted(self._by_series)
+
+    def evaluator_for(self, series_id: Optional[str]):
+        if series_id not in self._by_series:
+            raise KeyError(
+                f"No evaluator configured for series {series_id!r}. Configured: "
+                f"{self.series_ids}. Every series in a paired run needs its own "
+                f"entry under evaluator_arg.series_overrides, because the "
+                f"scaffold, reaction and template differ between series."
+            )
+        return self._by_series[series_id]
+
+    def evaluate(self, input_data=None, r1_smiles: str = None, r2_smiles: str = None,
+                 series_id: str = None, **kwargs) -> float:
+        return self.evaluator_for(series_id).evaluate(
+            input_data, r1_smiles=r1_smiles, r2_smiles=r2_smiles,
+            series_id=series_id, **kwargs
+        )
+
+    def evaluate_batch(self, items: List[Tuple[str, str, str]]) -> List[float]:
+        """
+        Score (r1_smiles, r2_smiles, series_id) triples, each by its own series'
+        evaluator, returning scores in the order given.
+
+        Grouping by series keeps the batching that makes placement affordable:
+        one placement call per series, not one per product.
+        """
+        if not items:
+            return []
+
+        by_series: Dict[str, List[int]] = {}
+        for idx, (_, _, sid) in enumerate(items):
+            by_series.setdefault(sid, []).append(idx)
+
+        scores: List[float] = [float("nan")] * len(items)
+        for sid, indices in by_series.items():
+            evaluator = self.evaluator_for(sid)
+            group = [items[i] for i in indices]
+            group_scores = evaluator.evaluate_batch(group)
+            if len(group_scores) != len(group):
+                raise ValueError(
+                    f"Evaluator for series {sid!r} returned {len(group_scores)} "
+                    f"scores for {len(group)} products."
+                )
+            for i, score in zip(indices, group_scores):
+                scores[i] = score
+        return scores
