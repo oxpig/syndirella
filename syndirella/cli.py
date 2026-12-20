@@ -133,8 +133,13 @@ def config_parser(syndirella_base_path: str):
                              "products (e.g. 5000). Values of 1 or less are read as a fraction, "
                              "so --budget 1 means the whole space. Warmup placements are charged "
                              "ON TOP of this figure, not taken out of it; every run logs the "
-                             "resulting total before it starts. Only meaningful with "
-                             "--sampling ts or --sampling surrogate-al.")
+                             "resulting total before it starts. The count is of products "
+                             "actually SCORED: a candidate that enumerates nothing, falls "
+                             "outside the --atom_diff window or fails to place does not spend "
+                             "budget, so a run may attempt far more candidates than this "
+                             "number (both samplers give up after a fixed multiple of it and "
+                             "say so). Only meaningful with --sampling ts or "
+                             "--sampling surrogate-al.")
     pipeline_parser.add_argument('--warmup_rounds', type=int, default=None,
                         help="Rounds of matrix warmup before acquisition begins (default 3). "
                              "Each round costs about max(n_r1, n_r2) placements -- one pass "

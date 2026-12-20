@@ -31,6 +31,12 @@ from syndirella.sampling_methods.reagent_utils import (
 
 logger = logging.getLogger(__name__)
 
+# How many picks the acquisition loop may attempt per unit of budget before it
+# gives up. The budget counts products scored, and a pick can score nothing
+# (its product falls outside the atom-difference window), so attempts have to
+# be allowed to exceed the budget -- but not without limit.
+ACQUISITION_ATTEMPT_MULTIPLIER = 10
+
 
 def run_ts_pipeline(library,
                     reaction_smarts: str,
@@ -89,7 +95,12 @@ def run_ts_pipeline(library,
         route_uuid: Route UUID
         atom_diff_min: Min atom difference
         atom_diff_max: Max atom difference
-        num_iterations: Number of iterations. Ignored when budget is given.
+        num_iterations: Budget for the acquisition loop, counted as products
+            SCORED (not picks attempted), to match surrogate AL. Ignored when
+            budget is given. A pick whose product falls outside the
+            atom-difference window scores nothing and does not consume it; the
+            loop attempts at most ACQUISITION_ATTEMPT_MULTIPLIER picks per unit
+            of budget before giving up.
         budget: --budget, as a fraction of the product space or an absolute
             number of products. Overrides num_iterations once the reagent
             lists are known, since the space size is unknown before then.
@@ -477,8 +488,21 @@ def run_ts_pipeline(library,
     best_score_so_far = -np.inf if ts_mode == "maximize" else np.inf
     best_score_func = max if ts_mode == "maximize" else min
     
-    for iteration in range(num_iterations):
-        logger.info(f"TS iteration {iteration + 1}/{num_iterations}")
+    # The budget counts products that were actually SCORED, not picks attempted.
+    # Surrogate AL already works this way (loop.py: while len(evaluated_products)
+    # < max_products), and the paper compares the two methods at the same budget,
+    # so they have to mean the same thing. A pick whose product falls outside the
+    # atom-difference window scores nothing and must not consume budget.
+    # max_attempts stops a largely unproductive space from looping forever.
+    max_attempts = num_iterations * ACQUISITION_ATTEMPT_MULTIPLIER
+    n_scored_acquisition = 0
+    iteration = -1
+    while n_scored_acquisition < num_iterations and iteration + 1 < max_attempts:
+        iteration += 1
+        logger.info(
+            f"TS iteration {iteration + 1} "
+            f"(scored {n_scored_acquisition}/{num_iterations})"
+        )
         
         # Select 1 reagent from each position using Thompson Sampling
         # Matching TS_2025: sample from each reagent's distribution, then pick best
@@ -564,6 +588,8 @@ def run_ts_pipeline(library,
             for result in iteration_results:
                 score = result.get('score')
                 if score is not None and np.isfinite(score):
+                    # This product was scored, so it is what the budget counts.
+                    n_scored_acquisition += 1
                     # Update best score
                     best_score_so_far = best_score_func(best_score_so_far, score)
                     
@@ -603,6 +629,20 @@ def run_ts_pipeline(library,
                           f"valid_scores={len(valid_scores)}, "
                           f"best_score={top_score:.4f}")
     
+    placement.report_scored_fraction(
+        n_scored_acquisition, iteration + 1,
+        context="Acquisition picks", log=logger,
+    )
+    if n_scored_acquisition < num_iterations:
+        logger.warning(
+            "Acquisition stopped at %d scored product(s), short of the budget of "
+            "%d, after %d picks (the attempt cap is %dx the budget). Most picks "
+            "enumerated a product that fell outside the atom-difference window, "
+            "so the reachable product space is smaller than the reagent counts "
+            "suggest. Widen --atom_diff_min/--atom_diff_max or lower --budget.",
+            n_scored_acquisition, num_iterations, iteration + 1,
+            ACQUISITION_ATTEMPT_MULTIPLIER,
+        )
     logger.info(f"Completed {len(all_results)} product evaluations")
     if evaluator and hasattr(evaluator, 'counter'):
         logger.info(f"Evaluator counter: {evaluator.counter}")
