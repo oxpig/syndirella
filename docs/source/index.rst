@@ -20,6 +20,7 @@ Syndirella (Synthetically Directed Elaborations) is a tool for generating and sc
 
    User guide <user_guide_w_aizynth>
    Running an example <running_an_example>
+   Syndirella-2 <syndirella_2>
    Reaction constants <reaction_constants>
    Retrosynthesis <retrosynthesis>
    Database Search <database_search>

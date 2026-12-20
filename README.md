@@ -87,6 +87,20 @@ The main output file to read is the **`structured_output.pkl.gz`** file, which c
 
 This file contains all the information needed to analyze and reproduce the elaborations.
 
+## Syndirella-2
+
+Syndirella-2 samples reactant space instead of enumerating and placing all of it: it places a warmup set, learns which reactants give well-scoring poses, and spends the remaining budget on those. Over 24 elaboration series it recovered 59.5% of each series' top-500 products at a 5% budget, against 3.2% for the Syndirella-1 size threshold, in 19.5 hours rather than 8.9 days.
+
+**Preprint:** `[preprint URL]`
+
+Add two flags to the command above:
+
+```bash
+syndirella run --input /absolute/path/to/input.csv --output /absolute/path/to/output_directory --templates /absolute/path/to/templates/ --hits_path /absolute/path/to/fragments.sdf --sampling surrogate-al --budget 0.05
+```
+
+Reactants are queried freshly, so no precomputed data is needed. Single-step routes only. See the [Syndirella-2 documentation](https://syndirella.readthedocs.io/en/latest/syndirella_2.html) for the other methods in the comparison and for config-file control.
+
 ## Requirements
 
 - Python 3.10

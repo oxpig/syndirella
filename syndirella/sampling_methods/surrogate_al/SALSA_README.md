@@ -1,5 +1,9 @@
 # SALSA Pipeline
 
+> Developer notes. For how to *run* surrogate active learning, see the
+> [Syndirella-2 docs page](https://syndirella.readthedocs.io/en/latest/syndirella_2.html)
+> and `examples/sampling/`.
+
 Minimal SALSA-style surrogate-guided search for one or more 2-reagent series using a precomputed evaluator.
 
 ## Modes
@@ -11,7 +15,7 @@ Minimal SALSA-style surrogate-guided search for one or more 2-reagent series usi
 
 1. Load reagent pools
 2. Build full `r1 x r2` candidate products for each series
-3. Random warmup
+3. Matrix warmup (shuffle both reagent columns, cycle the shorter to the longer, zip)
 4. Evaluate products through `evaluators.py`
 5. Assign each product score back to both reagents
 6. Train one surrogate per side-group (`rf` or `ffnn_mve`)

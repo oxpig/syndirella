@@ -1,0 +1,70 @@
+{
+  "sampling_method": "surrogate_al",
+  "surrogate_model": "ffnn_mve",
+  "acquisition_function": "ts",
+  "featurization": "morgan_ohe_series",
+  "epsilon": 0.05,
+  "training_mode": "across_series",
+  "across_series_groups": {
+    "r1_pooled": ["series_a:r1", "series_b:r1"],
+    "r2_pooled": ["series_a:r2", "series_b:r2"]
+  },
+  "num_warmup_trials": 3,
+  "warmup_matrix_rounds": 3,
+  "n_batches": 10,
+  "max_products_to_evaluate": 10000,
+
+  "evaluator_class_name": "PlacementEvaluator",
+  "evaluator_arg": {
+    "evaluation_batch_size": 200,
+    "aggregate": "max",
+    "pose_evaluator_class_name": "SucosEvaluator",
+    "pose_evaluator_arg": {
+      "hits_path": "PATH/TO/fragments.sdf",
+      "hits_names": ["HIT_NAME_1", "HIT_NAME_2"],
+      "reference": "joint"
+    },
+
+    "series_overrides": {
+      "series_a": {
+        "template_path": "PATH/TO/templates/SERIES_A_apo-desolv.pdb",
+        "hits_path": "PATH/TO/fragments.sdf",
+        "hits_names": ["HIT_NAME_1", "HIT_NAME_2"],
+        "scaffold": "SERIES_A_SCAFFOLD_SMILES",
+        "reaction_name": "SERIES_A_REACTION_NAME",
+        "reaction_smarts": "SERIES_A_REACTION_SMARTS",
+        "output_dir": "out/paired/series_a",
+        "route_uuid": "series_a"
+      },
+      "series_b": {
+        "template_path": "PATH/TO/templates/SERIES_B_apo-desolv.pdb",
+        "hits_path": "PATH/TO/fragments.sdf",
+        "hits_names": ["HIT_NAME_1", "HIT_NAME_2"],
+        "scaffold": "SERIES_B_SCAFFOLD_SMILES",
+        "reaction_name": "SERIES_B_REACTION_NAME",
+        "reaction_smarts": "SERIES_B_REACTION_SMARTS",
+        "output_dir": "out/paired/series_b",
+        "route_uuid": "series_b"
+      }
+    }
+  },
+
+  "output": "out/paired",
+  "results_filename": "paired_surrogate_al_results.csv",
+
+  "series": [
+    {
+      "series_id": "series_a",
+      "reactant_list_json": "out/paired/series_a/reactant_lists.json"
+    },
+    {
+      "series_id": "series_b",
+      "reactant_list_json": "out/paired/series_b/reactant_lists.json"
+    }
+  ],
+
+  "series_sampling": {
+    "series_a": {"n_batches": 10, "target_samples": 2000},
+    "series_b": {"n_batches": 10, "target_samples": 2000}
+  }
+}
