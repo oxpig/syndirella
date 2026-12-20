@@ -50,9 +50,9 @@ See the [HIPPO documentation](https://hippo-docs.winokan.com) for full setup and
 
 1. **Setup AiZynthFinder** (required for retrosynthesis):
 
-   ⚠️ WARNING: This step downloads large model files (~750MB total) if run the first time. These are required to run AiZynthFinder. 
+   ⚠️ WARNING: This step downloads about 780MB of model files the first time.
 
-   Files will be downloaded to: `[syndirella_package_path]/aizynth/`
+   Files will be downloaded to: `[syndirella_package_path]/aizynth/` — inside site-packages for a `pip install`, so `pip uninstall syndirella` leaves them behind. If you skip this step, the first retrosynthesis run downloads them itself.
 
    ```bash
    syndirella setup-aizynth

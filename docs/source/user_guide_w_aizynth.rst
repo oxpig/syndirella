@@ -50,7 +50,18 @@ Syndirella will automatically handle AiZynthFinder setup when you first use it. 
 
 .. attention::
 
-    ⚠️ This will download large model files (~750MB total) if run the first time (will take ~5 min). These are required to run AiZynthFinder. This will automatically download the required data to `[syndirella_package_path]/aizynth` directory and create the configuration file automatically. 
+    ⚠️ This downloads about 780 MB of model files the first time (~5 min): the retrosynthesis, ring-breaker and
+    filter models plus the ZINC stock. They go to ``[syndirella_package_path]/aizynth`` and the configuration file is
+    written for you.
+
+.. note::
+
+    If you skip this step, the first retrosynthesis run downloads the data itself. Running ``setup-aizynth`` explicitly
+    is better: you choose when to wait for it, and you find out straight away if the install directory is not writable.
+
+    For a ``pip install`` the data lands **inside site-packages**. Two consequences: a read-only site-packages fails with
+    a permission error, and ``pip uninstall syndirella`` leaves the 780 MB behind. Delete
+    ``[syndirella_package_path]/aizynth`` by hand if you remove the package.
 
 **Manual Setup (Alternative):**
 If you prefer manual setup:
