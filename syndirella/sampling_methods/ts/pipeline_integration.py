@@ -67,7 +67,7 @@ def _default_pose_evaluator(cfg: Dict[str, Any], *, template_path: str,
     """
     Choose the pose evaluator for a from-scratch run, and say which was chosen.
 
-    The preprint scores sucos_x_cnnvs = fragments_sucos_joint * CNN_VS. SuCOS is
+    The manuscript scores sucos_x_cnnvs = fragments_sucos_joint * CNN_VS. SuCOS is
     pure RDKit and always available; CNN_VS comes from GNINA, which is a separate
     install and deliberately not a dependency of Syndirella. So a run gets the
     paper's full score when GNINA is installed and the fragment-overlap half of
@@ -94,7 +94,7 @@ def _default_pose_evaluator(cfg: Dict[str, Any], *, template_path: str,
         logger.warning(
             "=" * 72
             + "\nScoring poses by SuCOS alone (SucosEvaluator).\n\n"
-            "GNINA was not found, so the CNN_VS term of the preprint's score "
+            "GNINA was not found, so the CNN_VS term of the manuscript's score "
             "cannot be computed. The objective being optimised here is "
             "fragments_sucos_joint, the fragment-overlap half of the paper's "
             "sucos_x_cnnvs -- a different objective, so scores are NOT "
@@ -111,7 +111,7 @@ def _default_pose_evaluator(cfg: Dict[str, Any], *, template_path: str,
         }
 
     logger.info(
-        "Found GNINA at %s; scoring poses by SuCOS x CNN_VS, the preprint's objective.",
+        "Found GNINA at %s; scoring poses by SuCOS x CNN_VS, the manuscript's objective.",
         gnina_path,
     )
     cnn_arg = dict(base_arg)
@@ -155,7 +155,7 @@ def build_placement_evaluator_arg(cfg: Dict[str, Any], *, template_path: str,
         "route_uuid": route_uuid,
         "atom_diff_min": atom_diff_min,
         "atom_diff_max": atom_diff_max,
-        # The preprint's objective is sucos_x_cnnvs = fragments_sucos_joint x
+        # The manuscript's objective is sucos_x_cnnvs = fragments_sucos_joint x
         # CNN_VS. Neither term involves protein-ligand interactions, so nothing
         # here needs a HIPPO database -- CombinedScoreEvaluator, which does,
         # returns NaN for every pose without one, silently, and a whole run then

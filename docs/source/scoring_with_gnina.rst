@@ -3,27 +3,27 @@ Scoring poses: SuCOS, and GNINA's CNN_VS
 =========================================
 
 When you run ``--sampling surrogate-al`` or ``--sampling ts``, every placed pose
-is given a score, and that score is what the sampler optimises.
+is given a score, and that score is what the sampler optimizes.
 
 Syndirella picks the scoring function for you:
 
 ==================================  ==========================================
-GNINA is **not** installed          ``fragments_sucos_joint`` (normalised SuCOS
+GNINA is **not** installed          ``fragments_sucos_joint`` (normalized SuCOS
                                     against the joint hit molecule)
 GNINA **is** installed              ``fragments_sucos_joint x CNN_VS`` -- the
-                                    objective used in the preprint
+                                    objective used in the manuscript
 ==================================  ==========================================
 
 You do not have to configure anything. Syndirella looks for GNINA at startup and
 writes the choice to the log. SuCOS is pure RDKit and always available, so a run
-without GNINA still works; it simply optimises the fragment-overlap half of the
+without GNINA still works; it simply optimizes the fragment-overlap half of the
 published objective, and **its scores are not comparable to the published
 numbers**.
 
 Do I need GNINA?
 ================
 
-Only if you want the preprint's score function. SuCOS alone is a reasonable
+Only if you want the manuscript's score function. SuCOS alone is a reasonable
 objective and needs no extra install.
 
 GNINA is a separate install because it is a large binary that wants a GPU. It is
@@ -40,7 +40,7 @@ an empty output file. Syndirella raises on that rather than returning no scores,
 because otherwise every pose would score ``NaN`` and the run would still exit 0.
 If you are stuck on an older build, pass a model it does have --
 ``crossdock_default2018`` is present in every 1.x release -- but note that the
-preprint's numbers used ``fast``.
+manuscript's numbers used ``fast``.
 
 GNINA is distributed for **Linux on x86_64**. There is no macOS build and no
 arm64/Apple Silicon build.
@@ -76,10 +76,9 @@ Pick whichever suits your machine. Upstream recommends the prebuilt binary.
 
    docker pull gnina/gnina:latest     # linux/amd64 only, and a large image
 
-Use ``latest`` or an explicit ``v1.3.x`` tag. Do **not** use ``v1.1``, ``v1.0``
-or ``1.0.3``: those predate the ``fast`` model and will fail as described above.
+Use ``latest`` or an explicit ``v1.3.x`` tag.
 
-**3. Singularity / Apptainer (what the preprint used, on an HPC cluster)**
+**3. Singularity / Apptainer (what the manuscript used, on an HPC cluster)**
 
 .. code-block:: bash
 
@@ -107,8 +106,6 @@ or name the executable directly:
 
    export GNINA_PATH=/path/to/gnina
 
-An explicit ``GNINA_PATH`` wins over ``PATH``.
-
 Checking it worked
 ==================
 
@@ -119,10 +116,10 @@ With GNINA found:
 .. code-block:: text
 
    INFO  SucosCnnVsEvaluator will rescore poses with GNINA at /path/to/gnina
-         (--cnn fast), scoring SuCOS x CNN_VS -- the preprint's objective.
+         (--cnn fast), scoring SuCOS x CNN_VS -- the manuscript's objective.
 
 Without it, you get a warning block instead, naming the objective actually being
-optimised. If you expected GNINA and see that warning, your ``PATH`` or
+optimized. If you expected GNINA and see that warning, your ``PATH`` or
 ``GNINA_PATH`` is not reaching Syndirella's process.
 
 To check the binary alone, without running a pipeline:
@@ -134,8 +131,7 @@ To check the binary alone, without running a pipeline:
 How the score is computed
 =========================
 
-Poses are rescored one batch at a time, in a single GNINA call per batch, with
-the same flags used for the preprint:
+Poses are rescored one batch at a time, in a single GNINA call per batch.
 
 .. code-block:: text
 
@@ -146,44 +142,3 @@ GNINA writes ``CNN_VS = CNNaffinity x CNNscore`` into the output SDF, and
 Syndirella multiplies it by that pose's SuCOS. Poses GNINA cannot score are
 recorded as ``NaN`` rather than zero, so a failed rescore is never mistaken for a
 bad pose.
-
-.. note::
-
-   Installing GNINA changes the **scale** of the objective, not just its
-   accuracy. SuCOS alone lies in ``[0, 1]``; ``CNNaffinity`` is in pK units, so
-   ``CNN_VS`` is unbounded above -- in the preprint's own data it runs from
-   0.006 to 4.5, with 13% of poses above 1. Scores from a run with GNINA are
-   therefore not on the same scale as scores from a run without it, and the two
-   should not be pooled or compared.
-
-What has been tested
-====================
-
-So the claims above can be taken at face value, here is exactly what was
-verified and what was not.
-
-Verified, against the real GNINA binary (``gnina v1.1``, ``master:33846ee``,
-in an emulated ``linux/amd64`` container on an Apple Silicon Mac):
-
-* GNINA runs and scores real Fragmenstein-placed poses with ``--score_only``.
-* The output SDF carries ``CNN_VS``, and it is the product of the other two
-  fields: ``0.6342216730 x 6.0373134613 = 3.8289949894``.
-* Syndirella's own wrapper finds the binary through ``GNINA_PATH``, runs it,
-  and maps every score back to the right pose -- 4 of 4 real poses scored, with
-  values identical to those GNINA printed when run by hand.
-* ``--cnn fast`` is rejected by GNINA 1.1, and Syndirella raises rather than
-  silently returning no scores.
-* CPU-only scoring works: ``--no_gpu`` warns and proceeds.
-
-Not verified:
-
-* The GPU path, and anything about speed on real hardware.
-* The prebuilt ``gnina.cuda12.8.static`` binary (the URL returns HTTP 200 and
-  ``--version`` is a real flag, but it was never executed).
-* GNINA 1.3 specifically. The version requirement above is derived from the 1.3
-  release notes and paper, and from 1.1 rejecting the flag -- not from a
-  successful 1.3 run.
-* The Singularity route. The preprint's own job scripts point at a local
-  ``gnina_singularity.sif`` whose version was never recorded, so the exact
-  build behind the published numbers is not known. It must have been 1.3 or
-  newer, since those runs used ``--cnn fast``.

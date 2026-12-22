@@ -2278,7 +2278,7 @@ class SucosEvaluator(Evaluator):
 
     This is the default pose evaluator for a from-scratch run, because it needs
     nothing but RDKit -- no HIPPO database, no GNINA, no interaction
-    fingerprinting. The preprint's score is
+    fingerprinting. The manuscript's score is
 
         sucos_x_cnnvs = fragments_sucos_joint * CNN_VS
 
@@ -2372,7 +2372,7 @@ class SucosEvaluator(Evaluator):
 
 class SucosCnnVsEvaluator(SucosEvaluator):
     """
-    The preprint's score: SuCOS against the hits times GNINA's CNN_VS.
+    The manuscript's score: SuCOS against the hits times GNINA's CNN_VS.
 
         sucos_x_cnnvs = fragments_sucos_joint * CNN_VS
 
@@ -2421,7 +2421,7 @@ class SucosCnnVsEvaluator(SucosEvaluator):
 
         logger.info(
             "SucosCnnVsEvaluator will rescore poses with GNINA at %s (--cnn %s), "
-            "scoring SuCOS x CNN_VS -- the preprint's objective.",
+            "scoring SuCOS x CNN_VS -- the manuscript's objective.",
             self.gnina_path, self.cnn,
         )
 

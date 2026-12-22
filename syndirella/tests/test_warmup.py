@@ -116,7 +116,7 @@ class TestBothSamplersUseIt(unittest.TestCase):
                       inspect.signature(run_ts_pipeline).parameters)
 
     def test_tabular_ts_is_deliberately_untouched(self):
-        """run-tabular-ts reproduces the preprint and keeps its own warmup."""
+        """run-tabular-ts reproduces the manuscript and keeps its own warmup."""
         import syndirella.sampling_methods.ts.tabular_ts_sampler as tab
         self.assertNotIn('matrix_warmup_round', inspect.getsource(tab))
 

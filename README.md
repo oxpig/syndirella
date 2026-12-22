@@ -91,7 +91,9 @@ This file contains all the information needed to analyze and reproduce the elabo
 
 Syndirella-2 samples reactant space instead of enumerating and placing all of it: it places a warmup set, learns which reactants give well-scoring poses, and spends the remaining budget on those. Over 24 elaboration series it recovered 59.5% of each series' top-500 products at a 5% budget, against 3.2% for the Syndirella-1 size threshold, in 19.5 hours rather than 8.9 days.
 
-**Preprint:** `[preprint URL]`
+**Manuscript:** `[manuscript URL]`
+
+**Data and analysis code:** [10.5281/zenodo.25537497](https://doi.org/10.5281/zenodo.25537497)
 
 Add two flags to the command above:
 

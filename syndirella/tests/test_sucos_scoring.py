@@ -1,5 +1,5 @@
 """
-The preprint's objective, and the optional GNINA half of it.
+The manuscript's objective, and the optional GNINA half of it.
 
 The paper scores sucos_x_cnnvs = fragments_sucos_joint * CNN_VS. Neither term
 uses protein-ligand interactions, so none of this needs a HIPPO database -- the
@@ -588,7 +588,7 @@ class TestGninaRunsAsASubprocess(unittest.TestCase):
         self.assertEqual(set(scores), set(self.poses[1:]))
 
     def test_the_product_is_sucos_times_cnn_vs(self):
-        """The preprint's objective, end to end through a real binary."""
+        """The manuscript's objective, end to end through a real binary."""
         sucos_only = SucosEvaluator({"hits_path": HITS_PATH, "hits_names": HIT_NAMES})
         cnn_vs = gnina.score_cnn_vs(self.poses, self.receptor, gnina_path=self.exe)
 

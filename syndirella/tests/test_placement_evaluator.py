@@ -257,7 +257,7 @@ class TestDefaultPoseEvaluatorScoresWithoutADatabase(unittest.TestCase):
             atom_diff_min=0,
             atom_diff_max=10,
         )
-        # The default is now the preprint's objective: SuCOS, times GNINA's
+        # The default is now the manuscript's objective: SuCOS, times GNINA's
         # CNN_VS where GNINA is installed. Either way it needs no database.
         self.assertIn(
             arg["pose_evaluator_class_name"],

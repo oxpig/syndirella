@@ -14,7 +14,7 @@ before a single acquisition. Both samplers now use the rule below, so a budget
 means the same thing whichever one you ask for.
 
 This does not touch tabular TS (`run-tabular-ts`, via tabular_ts_sampler), which
-reproduces the preprint's numbers and keeps its own warmup.
+reproduces the manuscript's numbers and keeps its own warmup.
 """
 
 import logging

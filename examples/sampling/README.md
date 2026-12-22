@@ -14,7 +14,7 @@ The presets here are for the two things the CLI cannot express.
 | File | Command | What it is for |
 |---|---|---|
 | `surrogate_al.json` | `syndirella run-surrogate-al --config` | One series, `independent` mode — the same method `--sampling surrogate-al` runs, exposed for editing. |
-| `paired_surrogate_al.json` | `syndirella run-surrogate-al --config` | Two series trained jointly (`across_series`), as in the preprint. Not reachable from the CLI. |
+| `paired_surrogate_al.json` | `syndirella run-surrogate-al --config` | Two series trained jointly (`across_series`), as in the manuscript. Not reachable from the CLI. |
 | `tabular_ts.json` | `syndirella run-tabular-ts --ts_config` | Tabular Thompson sampling over a precomputed scored table. Reproduction only. |
 
 ## Getting `reactant_list_json`
@@ -40,7 +40,7 @@ matching block of `paired_surrogate_al.json`.
 
 | Field | Meaning |
 |---|---|
-| `surrogate_model` | `ffnn_mve` (the preprint's) or `rf`. |
+| `surrogate_model` | `ffnn_mve` (the manuscript's) or `rf`. |
 | `training_mode` | `independent` (one model per series), `across_series` (pooled, needs `across_series_groups`), `multitask`. |
 | `across_series_groups` | Which reactant sides share a model, as `series_id:r1`. |
 | `warmup_matrix_rounds` | Rounds of matrix warmup. Costs about `rounds x max(n_r1, n_r2)` placements per series. This is what sets warmup size. |

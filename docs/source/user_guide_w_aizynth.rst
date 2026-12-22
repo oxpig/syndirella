@@ -84,7 +84,7 @@ Syndirella provides a command-line interface with multiple subcommands. Get help
 - **run**: Run the main Syndirella pipeline
 - **add-reaction**: Add a new reaction to the library
 
-The remaining commands reproduce the Syndirella-2 preprint and are documented on the
+The remaining commands reproduce the Syndirella-2 manuscript and are documented on the
 :doc:`Syndirella-2 <syndirella_2>` page:
 
 - **run-surrogate-al**: Run surrogate active learning from a config file
@@ -406,71 +406,23 @@ Run pipeline in *manual* mode:
             - Internal steric clash: The interatomic distance between pairs of non-covalently bound atoms is above 60% of the lower bound distance apart determined by distance geometry.
 
 
-Usage Option: Sample Reactant Space Instead of Enumerating It
-=============================================================
+Usage Option: Syndirella-2 Active Learning
+==========================================
+
+.. important::
+
+    See the :doc:`Syndirella-2 <syndirella_2>` page for full documentation.
 
 By default Syndirella keeps elaborations within an atom-count window of the scaffold and places all of them. For a large
-reactant space that is expensive. Instead you can sample: place a small set of products, learn which reactants are
-promising, and spend the rest of your budget on those. This is the method reported in the Syndirella-2 preprint.
+reactant space that is expensive. Instead you can sample that space using Syndirella-2, described in the manuscript at
+``[manuscript URL]``.
 
 .. code-block:: bash
 
     syndirella run --input [path_to_input.csv] --output [path_to_output_dir] --templates [path_to_templates_dir]
     --hits_path [path_to_fragments.sdf] --sampling surrogate-al --budget 0.05
 
-This is the same command as `Basic Usage`_ plus two flags. Reactants are queried freshly, so no precomputed table is needed.
-
-**Flags:**
-
-    ``--sampling {surrogate-al,ts}``:
-        ``surrogate-al`` is the method recommended by the preprint. ``ts`` is placement-backed Thompson sampling.
-        Omit ``--sampling`` for the original size-threshold behaviour.
-
-    ``--budget``:
-        How many products to score **after warmup**. A value of 1 or less is read as a fraction of the enumerated
-        space (``0.05`` = 5%); anything larger is an absolute count (``5000`` = 5000 products).
-
-    ``--warmup_rounds``:
-        Rounds of warmup before sampling begins (default 3). Each round costs about ``max(n_r1, n_r2)`` placements.
-
-.. attention::
-
-    **Warmup is charged on top of ``--budget``, not taken out of it.** On a lopsided reactant space warmup can cost more
-    than the budget itself. Every run logs the expected total before it starts, and warns if warmup is the larger half.
-    Lower ``--warmup_rounds`` to 1 for a quick check.
-
-.. note::
-
-    ``--budget`` counts products **actually scored**. A reactant pair that forms no product under the reaction SMARTS,
-    or fails to place, does not spend budget. A run may therefore attempt more pairs than the budget; it gives up after
-    a fixed multiple of it and says so in the log.
-
-.. attention::
-
-    This functionality is only provided for single step routes. ``--atom_diff_min`` and ``--atom_diff_max`` are
-    **ignored** when ``--sampling`` is used, because a sampler explores the whole reactant space.
-
-**Output:**
-    With ``--sampling surrogate-al``, written to ``[output_dir]/surrogate_al/``:
-
-    - ``surrogate_al_results.csv``: one row per scored product, with its score and the ``phase`` it came from
-      (``warmup`` or acquisition).
-    - ``surrogate_al_config.json``: the config the run generated for itself, which doubles as a record of it.
-    - ``reactant_lists.json``: the queried reactants, needed if you later want to run from a config file.
-
-    With ``--sampling ts``, ``ts_results.csv`` is written to ``[output_dir]/`` directly, with an ``is_warmup`` column
-    in place of ``phase``.
-
-.. note::
-
-    Both samplers leave one scratch directory per placement under ``[output_dir]/`` (``warmup/`` and ``iteration_N/``),
-    each holding that batch's Fragmenstein input and output. A 1,000-product run therefore writes around a thousand
-    directories. They are safe to delete once the results CSV is written.
-
-Poses are scored by SuCOS, or by the preprint's ``SuCOS x CNN_VS`` if GNINA is installed. See
-:doc:`Scoring with GNINA <scoring_with_gnina>`.
-
-To train two series jointly, or to edit the sampler's parameters directly, see :doc:`Syndirella-2 <syndirella_2>`.
+This is the same command as `Basic Usage`_ plus two flags.
 
 Usage Option: Only Place Scaffolds (or Specifically Don't Place)
 ================================================================

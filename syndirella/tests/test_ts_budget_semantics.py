@@ -6,7 +6,7 @@ len(evaluated_products) < max_products`). TS counted attempts instead
 (`for iteration in range(num_iterations)`), so a pick whose product fell
 outside the atom-difference window consumed budget while scoring nothing.
 In the first from-scratch `--sampling ts` run, 174 of 200 acquisition picks
-died that way and `--budget 200` delivered 26 scored products. The preprint
+died that way and `--budget 200` delivered 26 scored products. The manuscript
 compares the two methods at the same budget, so they have to mean the same
 thing.
 
@@ -136,7 +136,7 @@ class TsBudgetCountsScoredProducts(unittest.TestCase):
 
     def test_surrogate_al_counts_the_same_way(self):
         """
-        The two methods are compared at the same budget in the preprint, so if
+        The two methods are compared at the same budget in the manuscript, so if
         surrogate AL ever stops counting evaluated products this must be caught.
         """
         import inspect

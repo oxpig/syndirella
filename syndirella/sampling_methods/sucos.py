@@ -1,7 +1,7 @@
 """
 SuCOS scoring: pharmacophore feature-map overlap plus shape overlap.
 
-This is the fragment-overlap half of the objective the Syndirella-2 preprint
+This is the fragment-overlap half of the objective the Syndirella-2 manuscript
 optimises. The paper's score is
 
     sucos_x_cnnvs = fragments_sucos_joint * CNN_VS
