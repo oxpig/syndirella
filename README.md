@@ -8,6 +8,22 @@ Syndirella (Synthesis Directed Elaborations) is a tool for generating and scorin
 
 **Companion paper w/ experimental validation:** [https://pubs.rsc.org/sc/article/doi/10.1039/d6sc02031c/1355884/A-resource-efficient-structure-based-workflow-for](https://pubs.rsc.org/sc/article/doi/10.1039/d6sc02031c/1355884/A-resource-efficient-structure-based-workflow-for)
 
+## Syndirella-2
+
+Syndirella-2 samples reactant space instead of enumerating and placing all of it. It places a warmup set, learns which reactants give well-scoring poses, and spends the remaining budget on those. Over 24 elaboration series it recovered 59.5% of each series' top-500 products at a 5% budget, against 3.2% for the Syndirella-1 size threshold, in 19.5 hours rather than 8.9 days.
+
+**Manuscript:** `[manuscript URL]`
+
+**Data and analysis code:** [10.5281/zenodo.25537497](https://doi.org/10.5281/zenodo.25537497)
+
+Add two flags to the [Basic Usage](#basic-usage) command:
+
+```bash
+syndirella run --input /absolute/path/to/input.csv --output /absolute/path/to/output_directory --templates /absolute/path/to/templates/ --hits_path /absolute/path/to/fragments.sdf --sampling surrogate-al --budget 0.05
+```
+
+Reactants are queried freshly, so no precomputed data is needed. Single-step routes only. See the [Syndirella-2 documentation](https://syndirella.readthedocs.io/en/latest/syndirella_2.html) for the other methods in the comparison and for config-file control.
+
 ## Documentation
 
 **[Full Documentation](https://syndirella.readthedocs.io/)** - Complete user guide, API reference, and examples
@@ -86,22 +102,6 @@ The main output file to read is the **`structured_output.pkl.gz`** file, which c
 - Product information and success flags
 
 This file contains all the information needed to analyze and reproduce the elaborations.
-
-## Syndirella-2
-
-Syndirella-2 samples reactant space instead of enumerating and placing all of it: it places a warmup set, learns which reactants give well-scoring poses, and spends the remaining budget on those. Over 24 elaboration series it recovered 59.5% of each series' top-500 products at a 5% budget, against 3.2% for the Syndirella-1 size threshold, in 19.5 hours rather than 8.9 days.
-
-**Manuscript:** `[manuscript URL]`
-
-**Data and analysis code:** [10.5281/zenodo.25537497](https://doi.org/10.5281/zenodo.25537497)
-
-Add two flags to the command above:
-
-```bash
-syndirella run --input /absolute/path/to/input.csv --output /absolute/path/to/output_directory --templates /absolute/path/to/templates/ --hits_path /absolute/path/to/fragments.sdf --sampling surrogate-al --budget 0.05
-```
-
-Reactants are queried freshly, so no precomputed data is needed. Single-step routes only. See the [Syndirella-2 documentation](https://syndirella.readthedocs.io/en/latest/syndirella_2.html) for the other methods in the comparison and for config-file control.
 
 ## Requirements
 
