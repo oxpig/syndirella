@@ -25,7 +25,7 @@ Add two flags to the [Basic Usage](#basic-usage) command:
 syndirella run --input /absolute/path/to/input.csv --output /absolute/path/to/output_directory --templates /absolute/path/to/templates/ --hits_path /absolute/path/to/fragments.sdf --sampling surrogate-al --budget 0.05
 ```
 
-Single-step routes only. See the [Syndirella-2 documentation](https://syndirella.readthedocs.io/en/latest/syndirella_2.html) for the other methods in the comparison and for config-file control.
+Single-step routes only, see the [Syndirella-2 documentation](https://syndirella.readthedocs.io/en/latest/syndirella_2.html).
 
 ## Documentation
 
