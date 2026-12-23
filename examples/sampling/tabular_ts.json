@@ -1,0 +1,29 @@
+{
+  "sampling_method": "tabular_ts",
+  "seed": 1000,
+  "num_warmup_trials": 3,
+  "target_depth_pct": 0.05,
+  "stop": 50000,
+  "save_incremental_csv": true,
+
+  "evaluator_class_name": "DatabaseLookupEvaluator",
+  "evaluator_arg": {
+    "parquet_path": "PATH/TO/scored_products.lookup.parquet",
+    "score_expr": "sucos_x_cnnvs",
+    "r1_column": "r1_smiles_key",
+    "r2_column": "r2_smiles_key",
+    "series_id_column": "source_series_id",
+    "duplicate_policy": "max_score"
+  },
+
+  "output": "out/tabular_ts",
+  "results_filename": "tabular_ts_results.csv",
+  "log_filename": "tabular_ts_logs.txt",
+
+  "series": [
+    {
+      "series_id": "MY_SERIES_ID",
+      "reactant_list_json": "PATH/TO/reactant_lists.json"
+    }
+  ]
+}

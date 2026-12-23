@@ -196,3 +196,44 @@ class USPTOTemplateValidationError(ChemicalErrorBase):
         self.num_routes_found = num_routes_found
         self.num_routes_with_valid_templates = num_routes_with_valid_templates
         super().__init__(message=message, inchi=inchi, smiles=smiles, mol=mol)
+
+
+class SamplingProducedNothingError(Exception):
+    """A sampling run finished without scoring a single product.
+
+    Raised only when --sampling was given explicitly, because then the user
+    asked for sampling and an empty result is a failed run, not an empty one.
+
+    This exists because every layer beneath the sampling loop reports a
+    per-item failure as a warning and carries on: an unreadable pose, a
+    mismatched evaluator signature or a missing column produces an empty
+    results frame rather than an exception. Without a check at the top, the
+    pipeline logs "Pipeline complete." over an empty CSV. One such run placed
+    2,642 products over fourteen hours, scored none of them because the
+    evaluator wanted reagent SMILES that the pose scorer never passes, and
+    exited 0.
+    """
+
+    def __init__(self,
+                 method: str,
+                 n_rows: int = 0,
+                 output_dir: str | None = None):
+        self.method = method
+        self.n_rows = n_rows
+        self.output_dir = output_dir
+        detail = (
+            f"{n_rows} result row(s) were written but none carried a finite score"
+            if n_rows else "no result rows were written at all"
+        )
+        message = (
+            f"Reactant-space sampling ('{method}') scored 0 products: {detail}. "
+            f"The run placed poses but nothing could be evaluated, so there is no "
+            f"sampling result -- continuing would report success over an empty file. "
+            f"Look in the log above for repeated per-pose warnings (evaluator errors, "
+            f"unreadable poses, missing columns); those are logged individually and "
+            f"never stop a run on their own."
+        )
+        if output_dir:
+            message += f" Output directory: {output_dir}"
+        self.message = message
+        super().__init__(message)

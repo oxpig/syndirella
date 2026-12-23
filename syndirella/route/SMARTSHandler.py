@@ -29,6 +29,11 @@ class SMARTSHandler:
             with open(cli_default_settings['rxn_smarts_path']) as f:
                 reaction_smirks = json.load(f)
         self.reaction_smarts = {name: ReactionFromSmarts(data['smirks']) for name, data in reaction_smirks.items()}
+        # The compiled reactions above cannot be serialised or handed back to
+        # ReactionFromSmarts, so keep the SMIRKS they were built from. The
+        # reactant-space sampling methods write their reaction into a JSON run
+        # config and rebuild it per reactant combination, and both need the text.
+        self.reaction_smirks_str = {name: data['smirks'] for name, data in reaction_smirks.items()}
         self.reactant1_dict = OrderedDict()
         self.reactant2_dict = OrderedDict()
         self.product_smarts = OrderedDict()

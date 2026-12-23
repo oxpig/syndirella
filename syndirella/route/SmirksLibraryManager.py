@@ -14,6 +14,11 @@ from syndirella.utils.classifier import get_fp, classify_reaction, calc_cosine_s
 from syndirella.utils.template_loader import load_uspto_lookup
 
 
+# Module-level cache for USPTO lookup (shared across all instances)
+_uspto_lookup_cache = None
+_smirks_data_cache = {}
+_smirks_cache_path = None
+
 class SmirksLibraryManager:
     """Manages the structured SMIRKS library with automatic loading of metadata."""
 
@@ -21,6 +26,8 @@ class SmirksLibraryManager:
                  smirks_library_path: str,
                  uspto_lookup_path: str = None,
                  logger: logging.Logger = None):
+        global _uspto_lookup_cache, _smirks_data_cache, _smirks_cache_path
+        
         self.logger = logger or logging.getLogger(__name__)
         self.smirks_library_path = smirks_library_path
 
@@ -31,14 +38,23 @@ class SmirksLibraryManager:
         else:
             self.uspto_lookup_path = uspto_lookup_path
 
-        # Load everything
+        # Load everything (using cache when possible)
         self._load_libraries()
 
     def _load_libraries(self):
-        """Load the SMIRKS library and USPTO lookup."""
-        # Load main SMIRKS library (now contains metadata structure)
-        with open(self.smirks_library_path, 'r') as f:
-            self.smirks_data = json.load(f)
+        """Load the SMIRKS library and USPTO lookup (using module-level cache)."""
+        global _uspto_lookup_cache, _smirks_data_cache, _smirks_cache_path
+        
+        # Load main SMIRKS library (cache per path)
+        if self.smirks_library_path != _smirks_cache_path or self.smirks_library_path not in _smirks_data_cache:
+            with open(self.smirks_library_path, 'r') as f:
+                self.smirks_data = json.load(f)
+            _smirks_data_cache[self.smirks_library_path] = self.smirks_data
+            _smirks_cache_path = self.smirks_library_path
+        else:
+            # Use cached version
+            self.smirks_data = _smirks_data_cache[self.smirks_library_path]
+            self.logger.debug(f"Using cached SMIRKS library from {self.smirks_library_path}")
 
         # Extract just the SMIRKS strings for compatibility
         self.all_reactions = {}
@@ -62,13 +78,18 @@ class SmirksLibraryManager:
                     'parent': None
                 }
 
-        # Load USPTO template lookup using template loader
-        try:
-            self.uspto_lookup = load_uspto_lookup()
-            self.logger.info("Loaded USPTO lookup from compressed file")
-        except Exception as e:
-            self.uspto_lookup = {}
-            self.logger.warning(f"USPTO lookup file not found or could not be loaded: {e}")
+        # Load USPTO template lookup using template loader (cache at module level)
+        if _uspto_lookup_cache is None:
+            try:
+                _uspto_lookup_cache = load_uspto_lookup()
+                self.logger.info("Loaded USPTO lookup from compressed file")
+            except Exception as e:
+                _uspto_lookup_cache = {}
+                self.logger.warning(f"USPTO lookup file not found or could not be loaded: {e}")
+        else:
+            self.logger.debug("Using cached USPTO lookup")
+        
+        self.uspto_lookup = _uspto_lookup_cache
 
         self.logger.info(f"Loaded {len(self.all_reactions)} total reactions")
         self.logger.info(f"Loaded USPTO mappings for {len(self.uspto_lookup)} template codes")

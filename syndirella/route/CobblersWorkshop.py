@@ -7,9 +7,10 @@ This module contains the CobblersWorkshop class. One instance of this object is 
 
 import itertools
 import logging
-from typing import (List, Tuple)
+from typing import (List, Tuple, Optional, Dict)
 
 import hashlib
+import pandas as pd
 from rdkit import Chem
 
 from syndirella.route.SMARTSHandler import SMARTSHandler
@@ -39,7 +40,8 @@ class CobblersWorkshop():
                  atoms_ids_expansion: dict = None,
                  db_search_tool: DatabaseSearchTool = DEFAULT_DATABASE_SEARCH_TOOL,
                  retro_tool: RetrosynthesisTool = None,
-                 reference_db: str = None):
+                 reference_db: str = None,
+                 reagent_dataframes: Optional[Dict[int, pd.DataFrame]] = None):
         self.logger = logging.getLogger(f"{__name__}")
         s = str((scaffold, reactants, reaction_names, num_steps))
         self.route_uuid: str = hashlib.md5(s.encode('utf-8')).hexdigest()
@@ -62,6 +64,7 @@ class CobblersWorkshop():
         self.db_search_tool: DatabaseSearchTool = db_search_tool
         self.reference_db: str | None = reference_db
         self.retro_tool: RetrosynthesisTool = retro_tool
+        self.reagent_dataframes: Optional[Dict[int, pd.DataFrame]] = reagent_dataframes
 
     def check_product(self, product: str) -> str:
         """
@@ -151,7 +154,8 @@ class CobblersWorkshop():
                                       elab_single_reactant=self.elab_single_reactant,
                                       elab_single_reactant_int=self.elab_single_reactant_int,
                                       db_search_tool=self.db_search_tool,
-                                      reference_db=self.reference_db)
+                                      reference_db=self.reference_db,
+                                      reagent_dataframes=self.reagent_dataframes)
         return cobbler_bench
 
     def define_route(self):

@@ -50,7 +50,18 @@ Syndirella will automatically handle AiZynthFinder setup when you first use it. 
 
 .. attention::
 
-    ⚠️ This will download large model files (~750MB total) if run the first time (will take ~5 min). These are required to run AiZynthFinder. This will automatically download the required data to `[syndirella_package_path]/aizynth` directory and create the configuration file automatically. 
+    ⚠️ This downloads about 780 MB of model files the first time (~5 min): the retrosynthesis, ring-breaker and
+    filter models plus the ZINC stock. They go to ``[syndirella_package_path]/aizynth`` and the configuration file is
+    written for you.
+
+.. note::
+
+    If you skip this step, the first retrosynthesis run downloads the data itself. Running ``setup-aizynth`` explicitly
+    is better: you choose when to wait for it, and you find out straight away if the install directory is not writable.
+
+    For a ``pip install`` the data lands **inside site-packages**. Two consequences: a read-only site-packages fails with
+    a permission error, and ``pip uninstall syndirella`` leaves the 780 MB behind. Delete
+    ``[syndirella_package_path]/aizynth`` by hand if you remove the package.
 
 **Manual Setup (Alternative):**
 If you prefer manual setup:
@@ -70,21 +81,24 @@ Syndirella provides a command-line interface with multiple subcommands. Get help
 **Available Commands:**
 
 - **setup-aizynth**: Setup AiZynthFinder data and configuration
-- **run**: Run the main Syndirella pipeline  
+- **run**: Run the main Syndirella pipeline
 - **add-reaction**: Add a new reaction to the library
+
+The remaining commands reproduce the Syndirella-2 manuscript and are documented on the
+:doc:`Syndirella-2 <syndirella_2>` page:
+
+- **run-surrogate-al**: Run surrogate active learning from a config file
+- **run-tabular-ts**: Run tabular Thompson sampling over a precomputed scored table
+- **run-size-baseline**: Run the Syndirella 1.0 size-threshold baseline
+- **report-full-enum-order**: Report which placement chunk holds which reactant tile
 
 **Main Help Output:**
 
 .. code-block:: bash
 
-    usage: syndirella [-h] {setup-aizynth,run,add-reaction} ...
+    usage: syndirella [-h] {setup-aizynth,run,add-reaction,run-tabular-ts,run-size-baseline,run-surrogate-al,report-full-enum-order} ...
 
     Run the Syndirella pipeline with specified configurations.
-
-    Available commands:
-      setup-aizynth    Setup AiZynthFinder data and configuration
-      run              Run the main Syndirella pipeline  
-      add-reaction     Add a new reaction to the library
 
     Syndirella is installed at [path_to_installation]
 
@@ -101,6 +115,8 @@ Syndirella provides a command-line interface with multiple subcommands. Get help
                       [--just_retro] [--no_scaffold_place] [--elab_single_reactant]
                       [--reference_db REFERENCE_DB] [--no_assert_scaffold_intra_geom_flatness]
                       [--substructure_check_products]
+                      [--sampling {ts,surrogate-al}] [--budget BUDGET]
+                      [--warmup_rounds WARMUP_ROUNDS] [--n_cores N_CORES]
 
     Run the full Syndirella pipeline with specified input files and parameters.
 
@@ -129,8 +145,10 @@ Syndirella provides a command-line interface with multiple subcommands. Get help
     --profile             Run the pipeline with profiling.
     --atom_diff_min ATOM_DIFF_MIN
                             Minimum atom difference between elaborations and scaffold to keep.
+                            Ignored when --sampling is used.
     --atom_diff_max ATOM_DIFF_MAX
                             Maximum atom difference between elaborations and scaffold to keep.
+                            Ignored when --sampling is used.
     --just_retro          Only run retrosynthesis querying of scaffolds.
     --no_scaffold_place   Do not place scaffolds initially before elaborating.
     --elab_single_reactant
@@ -142,6 +160,14 @@ Syndirella provides a command-line interface with multiple subcommands. Get help
                             Don't check scaffold for intra geometry or flatness.
     --substructure_check_products
                             Only keep products that are superstructures of their scaffolds.
+    --sampling {ts,surrogate-al}
+                            Sample reactant space instead of using the size threshold.
+                            Single-step routes only.
+    --budget BUDGET       Products to score after warmup: a fraction of the reactive product
+                            space (0.05) or an absolute count (5000). Only with --sampling.
+    --warmup_rounds WARMUP_ROUNDS
+                            Rounds of warmup before sampling begins (default 3).
+    --n_cores N_CORES     Cores to use for placement.
 
 **Add Reaction Command Help:**
 
@@ -380,8 +406,26 @@ Run pipeline in *manual* mode:
             - Internal steric clash: The interatomic distance between pairs of non-covalently bound atoms is above 60% of the lower bound distance apart determined by distance geometry.
 
 
+Usage Option: Syndirella-2 Active Learning
+==========================================
+
+.. important::
+
+    See the :doc:`Syndirella-2 <syndirella_2>` page for full documentation.
+
+By default Syndirella keeps elaborations within an atom-count window of the scaffold and places all of them. For a large
+reactant space that is expensive. Instead you can sample that space using Syndirella-2, described in the manuscript at
+``[manuscript URL]``.
+
+.. code-block:: bash
+
+    syndirella run --input [path_to_input.csv] --output [path_to_output_dir] --templates [path_to_templates_dir]
+    --hits_path [path_to_fragments.sdf] --sampling surrogate-al --budget 0.05
+
+This is the same command as `Basic Usage`_ plus two flags.
+
 Usage Option: Only Place Scaffolds (or Specifically Don't Place)
-===============================================================
+================================================================
 
 You can run Syndirella to only place scaffolds. It will not perform the full elaboration procedure.
 A Fragmenstein placements CSV (``{inchi}-scaffold-check_fragmenstein_placements.csv``) is written in each scaffold-check directory.
@@ -400,7 +444,7 @@ You can also specify to not place the scaffold (most likely you confirmed placem
 
 
 Usage Option: Only Get Retrosynthesis Routes of Scaffolds
-========================================================
+=========================================================
 
 You can run Syndirella to find the Top 5 retrosynthesis routes of the scaffolds. It will identify the routes that contains
 all reactions you have encoded in the RXN_SMIRKS_CONSTANTS.json file (a CAR route) and routes that don't contain those

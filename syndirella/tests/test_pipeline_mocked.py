@@ -81,6 +81,50 @@ class TestPipelineConfig(unittest.TestCase):
         self.assertEqual(config.additional_columns, ['compound_set'])
         self.assertFalse(config.elab_single_reactant)
 
+    def test_pipeline_config_n_cores(self):
+        """Test that --n_cores is passed through PipelineConfig."""
+        self.settings['n_cores'] = 4
+        config = PipelineConfig.from_settings(self.settings)
+        self.assertEqual(config.n_cores, 4)
+
+    def test_pipeline_config_place_full_enumeration(self):
+        """Test that place_full_enumeration sets batch_num=None and atom_diff_max sentinel."""
+        self.settings['place_full_enumeration'] = True
+        config = PipelineConfig.from_settings(self.settings)
+        self.assertTrue(config.place_full_enumeration)
+        self.assertIsNone(config.batch_num)
+        self.assertEqual(config.atom_diff_max, 999)
+
+    def test_pipeline_config_placement_chunk_size(self):
+        """Test that placement_chunk_size is passed through PipelineConfig."""
+        self.settings['placement_chunk_size'] = 50000
+        config = PipelineConfig.from_settings(self.settings)
+        self.assertEqual(config.placement_chunk_size, 50000)
+
+    def test_pipeline_config_placement_resume(self):
+        """Test that placement_resume is passed through PipelineConfig."""
+        self.settings['placement_resume'] = True
+        config = PipelineConfig.from_settings(self.settings)
+        self.assertTrue(config.placement_resume)
+
+    def test_pipeline_config_chunk_memory_controls(self):
+        """Test chunk memory control settings pass through PipelineConfig."""
+        self.settings['placement_reinit_lab_every_n_chunks'] = 3
+        self.settings['placement_force_gc'] = False
+        self.settings['placement_cleanup_temp_each_chunk'] = False
+        config = PipelineConfig.from_settings(self.settings)
+        self.assertEqual(config.placement_reinit_lab_every_n_chunks, 3)
+        self.assertFalse(config.placement_force_gc)
+        self.assertFalse(config.placement_cleanup_temp_each_chunk)
+
+    def test_pipeline_config_full_enum_controls(self):
+        """Test full-enumeration batching/output controls pass through PipelineConfig."""
+        self.settings['full_enum_reactant_chunk_size'] = 1234
+        self.settings['skip_final_products_csv'] = True
+        config = PipelineConfig.from_settings(self.settings)
+        self.assertEqual(config.full_enum_reactant_chunk_size, 1234)
+        self.assertTrue(config.skip_final_products_csv)
+
 
 class TestPipelineFunctions(unittest.TestCase):
     """Test individual pipeline functions with minimal mocking."""
@@ -98,7 +142,13 @@ class TestPipelineFunctions(unittest.TestCase):
         """Test scaffold placement assertion with valid SMILES."""
         mock_fitter = MagicMock()
         mock_slipper_fitter.return_value = mock_fitter
-        mock_fitter.check_scaffold.return_value = ("test_placement_path", pd.DataFrame([{'name': 'scaffold-A', '∆∆G': 0.0}]))
+        # assert_scaffold_placement scores this frame with the elaboration
+        # success criteria (∆∆G < 0, comRMSD < 2, intra_geometry_pass), so the
+        # mock has to carry comRMSD as a real placements frame does.
+        mock_fitter.check_scaffold.return_value = (
+            "test_placement_path",
+            pd.DataFrame([{'name': 'scaffold-A', '∆∆G': -5.0, 'comRMSD': 0.8}]),
+        )
         
         result = assert_scaffold_placement(
             scaffold=self.test_scaffold,

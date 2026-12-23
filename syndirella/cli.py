@@ -11,7 +11,7 @@ import sys
 import traceback
 from typing import Dict, Any
 
-from syndirella.constants import DatabaseSearchTool, RetrosynthesisTool, DEFAULT_DATABASE_SEARCH_TOOL, DEFAULT_RETROSYNTHESIS_TOOL
+from syndirella.constants import DatabaseSearchTool, RetrosynthesisTool, DEFAULT_DATABASE_SEARCH_TOOL, DEFAULT_RETROSYNTHESIS_TOOL, ATOM_DIFF_MIN_DEFAULT, ATOM_DIFF_MAX_DEFAULT
 
 
 class SyndirellaHelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
@@ -105,10 +105,13 @@ def config_parser(syndirella_base_path: str):
                         choices=[tool.value for tool in DatabaseSearchTool],
                         help="Database search tool to use.")
     pipeline_parser.add_argument('--profile', action='store_true', help="Run the pipeline with profiling.")
-    pipeline_parser.add_argument('--atom_diff_min', type=int, default=0,
-                        help="Minimum atom difference between elaborations and scaffold to keep.")
-    pipeline_parser.add_argument('--atom_diff_max', type=int, default=10,
-                        help="Maximum atom difference between elaborations and scaffold to keep.")
+    pipeline_parser.add_argument('--atom_diff_min', type=int, default=ATOM_DIFF_MIN_DEFAULT,
+                        help="Minimum atom difference between elaborations and scaffold to keep. "
+                             "IGNORED when --sampling is used: a sampler explores the whole "
+                             "reactant space and scores every product it forms.")
+    pipeline_parser.add_argument('--atom_diff_max', type=int, default=ATOM_DIFF_MAX_DEFAULT,
+                        help="Maximum atom difference between elaborations and scaffold to keep. "
+                             "IGNORED when --sampling is used, as --atom_diff_min is.")
     pipeline_parser.add_argument('--just_retro', action='store_true', help="Only run retrosynthesis querying of scaffolds.")
     pipeline_parser.add_argument('--no_scaffold_place', action='store_true',
                         help="Do not place scaffolds initially before elaborating.")
@@ -120,6 +123,71 @@ def config_parser(syndirella_base_path: str):
                         help="Don't check scaffold for intra geometry or flatness.")
     pipeline_parser.add_argument('--substructure_check_products', action='store_true',
                                  help="Only keep products that are superstructures of their scaffolds.")
+    pipeline_parser.add_argument('--sampling', type=str, default=None,
+                        choices=['ts', 'surrogate-al'],
+                        help="Sample reactant space instead of using the size threshold. "
+                             "'surrogate-al' is the method recommended by the Syndirella-2 paper; "
+                             "'ts' is placement-backed Thompson sampling. Omit --sampling for the "
+                             "original Syndirella-1 size-threshold behavior. "
+                             "Applies to single-step routes only.")
+    pipeline_parser.add_argument('--budget', type=float, default=None,
+                        help="How many products to score AFTER warmup: either a fraction of the "
+                             "reactive product space, after unreactive reagents are dropped "
+                             "(e.g. 0.05 for 5%%), or an absolute number of "
+                             "products (e.g. 5000). Values of 1 or less are read as a fraction, "
+                             "so --budget 1 means the whole space. Warmup placements are charged "
+                             "ON TOP of this figure, not taken out of it; every run logs the "
+                             "resulting total before it starts. The count is of products "
+                             "actually SCORED: a candidate that enumerates nothing, falls "
+                             "outside the --atom_diff window or fails to place does not spend "
+                             "budget, so a run may attempt far more candidates than this "
+                             "number (both samplers give up after a fixed multiple of it and "
+                             "say so). Only meaningful with --sampling ts or "
+                             "--sampling surrogate-al.")
+    pipeline_parser.add_argument('--warmup_rounds', type=int, default=None,
+                        help="Rounds of matrix warmup before acquisition begins (default 3). "
+                             "Each round costs about max(n_r1, n_r2) placements -- one pass "
+                             "over the wider reagent list -- so on a lopsided space warmup can "
+                             "cost far more than --budget itself. Lower it to 1 for a quick "
+                             "check, or raise it to give the surrogate more to learn from. "
+                             "Both --sampling ts and --sampling surrogate-al use this same rule. "
+                             "Only meaningful with --sampling.")
+    pipeline_parser.add_argument('--ts_config', type=str, required=False,
+                        help="Path to TS configuration file for TS sampling.")
+    pipeline_parser.add_argument('--fragmenstein_expand_isomers', action='store_true',
+                        help="Let Fragmenstein handle stereoisomer enumeration instead of enumerating before placement.")
+    pipeline_parser.add_argument('--fragmenstein_use_interactions', action='store_true',
+                        help="Use Fragmenstein/PLIP interactions instead of HIPPO interactions. Enables PLIP interaction calculation.")
+    pipeline_parser.add_argument('--fragmenstein_use_pyrosetta', action='store_true',
+                        help="Use PyRosetta (Victor) for Fragmenstein placement instead of RDKit (Wictor).")
+    pipeline_parser.add_argument('--r1_file', type=str, required=False,
+                        help="Path to reagent file for reactant 1 (.pkl.gz). Only works with manual routes and 1-step reactions. No validation is performed to ensure reagents match the route.")
+    pipeline_parser.add_argument('--r2_file', type=str, required=False,
+                        help="Path to reagent file for reactant 2 (.pkl.gz). Only works with manual routes and 1-step reactions. No validation is performed to ensure reagents match the route.")
+    pipeline_parser.add_argument('--n_cores', type=int, default=None,
+                        help="Number of cores for Fragmenstein placement. Default 8. Often set to SLURM_CPUS_PER_TASK.")
+    pipeline_parser.add_argument('--place_full_enumeration', action='store_true',
+                        help="Place all products: no reactant cap, no atom-diff filter, no placement batch cap.")
+    pipeline_parser.add_argument('--placement_chunk_size', type=int, default=None,
+                        help="When set, place in chunks of this size and save incrementally to avoid memory blow-up (e.g. 50000).")
+    pipeline_parser.add_argument('--placement_resume', action='store_true',
+                        help='Resume chunked placement from existing chunk files in output dir (skip clearing output; use with placement_chunk_size).')
+    pipeline_parser.add_argument('--placement_reinit_lab_every_n_chunks', type=int, default=1,
+                        help="Recreate Fragmenstein laboratory every N chunks (1 = every chunk) to reduce memory accumulation.")
+    pipeline_parser.add_argument('--placement_force_gc', dest='placement_force_gc', action='store_true',
+                        help="Force Python garbage collection after each placement chunk.")
+    pipeline_parser.add_argument('--no_placement_force_gc', dest='placement_force_gc', action='store_false',
+                        help="Disable forced garbage collection after each placement chunk.")
+    pipeline_parser.set_defaults(placement_force_gc=True)
+    pipeline_parser.add_argument('--placement_cleanup_temp_each_chunk', dest='placement_cleanup_temp_each_chunk', action='store_true',
+                        help="Clean temporary PLIP/PDB files after each chunk.")
+    pipeline_parser.add_argument('--no_placement_cleanup_temp_each_chunk', dest='placement_cleanup_temp_each_chunk', action='store_false',
+                        help="Disable per-chunk temporary file cleanup.")
+    pipeline_parser.set_defaults(placement_cleanup_temp_each_chunk=True)
+    pipeline_parser.add_argument('--full_enum_reactant_chunk_size', type=int, default=None,
+                        help="Chunk size for reactant cartesian expansion in full-enumeration product generation.")
+    pipeline_parser.add_argument('--skip_final_products_csv', action='store_true',
+                        help="Skip writing final products CSV (still writes pkl.gz) to reduce IO/memory pressure.")
     
     add_reaction_parser = subparsers.add_parser('add-reaction', 
                                                help='Add a new reaction to the library',
@@ -137,6 +205,61 @@ def config_parser(syndirella_base_path: str):
                         choices=['jaccard', 'cosine'],
                         help="Similarity metric for finding parent reaction.")
     
+    run_tabular_ts_parser = subparsers.add_parser(
+        'run-tabular-ts',
+        help='Run standalone tabular Thompson Sampling iterations (lookup-only)',
+        description=(
+            'Run tabular TS (true argmax Thompson Sampling, Normal-Normal conjugate updates) '
+            'from a JSON config file.  Only DatabaseLookupEvaluator is supported; '
+            'no Fragmenstein pose placement is performed.'
+        ),
+    )
+    run_tabular_ts_parser.add_argument(
+        '--ts_config', type=str, required=True,
+        help="Path to tabular-TS configuration JSON file.",
+    )
+    run_tabular_ts_parser.add_argument(
+        '-o', '--output', type=str, required=False, default=None,
+        help="Output directory override (can also be set in config as 'output').",
+    )
+
+    run_size_baseline_parser = subparsers.add_parser(
+        'run-size-baseline',
+        help='Run deterministic size-ordered baseline (Syndirella 1.0)',
+        description=(
+            'Run the Syndirella 1.0 size-baseline: sort r1/r2 reagents by heavy-atom count, '
+            'iterate the top-left corner of the product matrix up to target_depth_pct of all '
+            'products, and look up scores via DatabaseLookupEvaluator.'
+        ),
+    )
+    run_size_baseline_parser.add_argument(
+        '--config', type=str, required=True,
+        help="Path to size-baseline configuration JSON file.",
+    )
+    run_size_baseline_parser.add_argument(
+        '-o', '--output', type=str, required=False, default=None,
+        help="Output directory override (can also be set in config as 'output').",
+    )
+
+    run_surrogate_parser = subparsers.add_parser('run-surrogate-al',
+                                        help='Run standalone Surrogate Active Learning pipeline',
+                                        description='Run Surrogate AL sampling iterations independently using a config file.')
+    run_surrogate_parser.add_argument('--config', type=str, required=True, help="Path to surrogate_al configuration JSON file.")
+
+    report_order_parser = subparsers.add_parser('report-full-enum-order',
+                                        help='Report tile↔placement chunk mapping from a full-enumeration reactant order JSON',
+                                        description='Read full_enum_reactant_order.json and report which tiles (i,j) correspond to each placement chunk index; optionally validate and list existing chunk files.')
+    report_order_parser.add_argument('--json', type=str, required=True,
+                        help='Path to full_enum_reactant_order.json (e.g. from a full-enumeration run output dir).')
+    report_order_parser.add_argument('--placement-chunk-size', type=int, required=True,
+                        help='Placement chunk size used when running placement (e.g. 5000).')
+    report_order_parser.add_argument('--validate', action='store_true',
+                        help='Validate the JSON is consistent and exit with non-zero if not.')
+    report_order_parser.add_argument('--smiles', action='store_true',
+                        help='Include sample r1/r2 SMILES for the first tile in each placement chunk (can be long).')
+    report_order_parser.add_argument('--output-dir', type=str, default=None,
+                        help='If set, scan only the top level of this chunk dir for placements_chunk_*.pkl.gz and report how many chunks exist (for resume context).')
+
     return parser
 
 
@@ -190,6 +313,66 @@ def run_justretroquery(settings: Dict[str, Any], justretroquery):
     logging.info('Running justretroquery...')
     justretroquery.run_justretroquery(settings)
     logging.info('Justretroquery execution completed successfully.')
+
+
+def run_size_baseline_command(settings: Dict[str, Any]) -> None:
+    """Run the standalone size-baseline (Syndirella 1.0) command."""
+    import json
+    from syndirella.sampling_methods.size_baseline_runner import run_size_baseline_standalone
+    from pathlib import Path
+
+    config_path = settings['config']
+    if not os.path.exists(config_path):
+        logging.error("Size-baseline config file not found: %s", config_path)
+        raise FileNotFoundError(f"Size-baseline config file not found: {config_path}")
+
+    with open(config_path, 'r') as f:
+        config = json.load(f)
+
+    config_dir = Path(config_path).resolve().parent
+
+    output_dir = settings.get('output') or config.get('output')
+    if not output_dir:
+        logging.error(
+            "Output directory is required. Set --output or 'output' in the config."
+        )
+        raise ValueError("Output directory is required")
+
+    if not Path(output_dir).is_absolute():
+        output_dir = str((config_dir / output_dir).resolve())
+
+    run_size_baseline_standalone(config=config, output_dir=output_dir)
+
+
+def run_tabular_ts_command(settings: Dict[str, Any]) -> None:
+    """Run the standalone tabular Thompson Sampling command."""
+    import json
+    from syndirella.sampling_methods.ts.tabular_ts_runner import run_tabular_ts_standalone
+    from pathlib import Path
+
+    ts_config_path = settings['ts_config']
+    if not os.path.exists(ts_config_path):
+        logging.error("Tabular-TS config file not found: %s", ts_config_path)
+        raise FileNotFoundError(f"Tabular-TS config file not found: {ts_config_path}")
+
+    with open(ts_config_path, 'r') as f:
+        ts_config = json.load(f)
+
+    config_dir = Path(ts_config_path).resolve().parent
+
+    # CLI --output overrides config
+    output_dir = settings.get('output') or ts_config.get('output')
+    if not output_dir:
+        logging.error(
+            "Output directory is required. Set --output or 'output' in the tabular-TS config."
+        )
+        raise ValueError("Output directory is required")
+
+    # Resolve relative paths from config file dir
+    if not Path(output_dir).is_absolute():
+        output_dir = str((config_dir / output_dir).resolve())
+
+    run_tabular_ts_standalone(ts_config=ts_config, output_dir=output_dir)
 
 
 def main():
@@ -256,6 +439,73 @@ def main():
         except Exception as e:
             tb = traceback.format_exc()
             logging.error(f"An error occurred while adding reaction: {tb}")
+            sys.exit(1)
+    
+    elif args.command == 'run-tabular-ts':
+        settings = vars(args)
+        try:
+            run_tabular_ts_command(settings)
+            logging.info('Tabular TS command execution completed successfully.')
+            sys.exit(0)
+        except Exception as e:
+            tb = traceback.format_exc()
+            logging.error(f"An error occurred during tabular TS execution: {tb}")
+            sys.exit(1)
+
+    elif args.command == 'run-size-baseline':
+        settings = vars(args)
+        try:
+            run_size_baseline_command(settings)
+            logging.info('Size-baseline command execution completed successfully.')
+            sys.exit(0)
+        except Exception as e:
+            tb = traceback.format_exc()
+            logging.error(f"An error occurred during size-baseline execution: {tb}")
+            sys.exit(1)
+
+    elif args.command == 'run-surrogate-al':
+        try:
+            from syndirella.sampling_methods.surrogate_al.loop import run_surrogate_al_pipeline
+            run_surrogate_al_pipeline(args.config)
+            logging.info('Surrogate AL command execution completed successfully.')
+            sys.exit(0)
+        except Exception as e:
+            tb = traceback.format_exc()
+            logging.error(f"An error occurred during Surrogate AL execution: {tb}")
+            sys.exit(1)
+
+    elif args.command == 'report-full-enum-order':
+        try:
+            from syndirella.utils.full_enum_order import (
+                load_full_enum_reactant_order,
+                validate_order_consistent,
+                report_placement_chunk_tiles,
+                report_existing_chunks_in_dir,
+            )
+            order = load_full_enum_reactant_order(args.json)
+            if args.validate:
+                ok, errors = validate_order_consistent(order)
+                if not ok:
+                    for e in errors:
+                        logging.error(e)
+                    sys.exit(1)
+                logging.info("Validation passed: order file is consistent.")
+            if args.output_dir:
+                n_files, indices = report_existing_chunks_in_dir(args.output_dir)
+                logging.info(f"Existing placement chunks in {args.output_dir}: {n_files} files, indices: {indices}")
+            report = report_placement_chunk_tiles(
+                order,
+                args.placement_chunk_size,
+                include_r1_r2_smiles=args.smiles,
+            )
+            print(report)
+            sys.exit(0)
+        except FileNotFoundError as e:
+            logging.error(str(e))
+            sys.exit(1)
+        except Exception as e:
+            tb = traceback.format_exc()
+            logging.error(f"An error occurred: {tb}")
             sys.exit(1)
 
     if not hasattr(args, 'command') or args.command is None:

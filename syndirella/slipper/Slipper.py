@@ -6,6 +6,7 @@ This module contains the Slipper class. A slipper in this metaphor is the set of
 scaffold of a reaction.
 """
 import glob
+import json
 import logging
 import os
 import shutil
@@ -38,7 +39,18 @@ class Slipper:
                  additional_info: dict = None,
                  scaffold_placements: Dict[Chem.Mol, str | None] = None,
                  substructure_check_products: bool = False,
-                 ):
+                 expand_isomers: bool = False,
+                 use_fragmenstein_interactions: bool = False,
+                 use_pyrosetta: bool = False,
+                 n_cores: Optional[int] = None,
+                 place_full_enumeration: bool = False,
+                 placement_chunk_size: Optional[int] = None,
+                 placement_resume: bool = False,
+                 placement_reinit_lab_every_n_chunks: int = 1,
+                 placement_force_gc: bool = True,
+                 placement_cleanup_temp_each_chunk: bool = True,
+                 full_enum_reactant_chunk_size: Optional[int] = None,
+                 skip_final_products_csv: bool = False):
         self.products: pd.DataFrame = None
         self.library: Library = library
         self.route_uuid: str = library.route_uuid
@@ -57,6 +69,18 @@ class Slipper:
         self.placements: pd.DataFrame = None
         self.output_path: str = None
         self.additional_info: dict = additional_info
+        self.expand_isomers: bool = expand_isomers
+        self.use_fragmenstein_interactions: bool = use_fragmenstein_interactions
+        self.use_pyrosetta: bool = use_pyrosetta
+        self.n_cores: Optional[int] = n_cores
+        self.place_full_enumeration: bool = place_full_enumeration
+        self.placement_chunk_size: Optional[int] = placement_chunk_size
+        self.placement_resume: bool = placement_resume
+        self.placement_reinit_lab_every_n_chunks: int = placement_reinit_lab_every_n_chunks
+        self.placement_force_gc: bool = placement_force_gc
+        self.placement_cleanup_temp_each_chunk: bool = placement_cleanup_temp_each_chunk
+        self.full_enum_reactant_chunk_size: Optional[int] = full_enum_reactant_chunk_size
+        self.skip_final_products_csv: bool = skip_final_products_csv
         self.logger = logging.getLogger(f"{__name__}")
 
         # stats for output
@@ -65,16 +89,22 @@ class Slipper:
         self.structured_output_path: str | None = None
         self.num_unique_products: int | None = None  # number of unique products not including stereoisomers found at the end of the route.
         self.num_products_enumstereo: int | None = None  # number of products after stereoisomer enumeration found at the end of the route.
+        self.placement_chunk_paths: Optional[List[str]] = None  # when chunked placement, paths to chunk files
 
     def get_products(self) -> pd.DataFrame and str:
         """
         Main entry to the Slipper class. This function is used to get the products the self.library object.
         """
+        max_products = None if self.place_full_enumeration else 10000
         slipper_synth = SlipperSynthesizer(self.library,
                                            self.output_dir,
                                            self.atoms_ids_expansion,
                                            self.additional_info,
-                                           substructure_check_products=self.substructure_check_products)
+                                           substructure_check_products=self.substructure_check_products,
+                                           skip_stereoisomer_enumeration=self.expand_isomers,
+                                           max_products=max_products,
+                                           full_enum_reactant_chunk_size=self.full_enum_reactant_chunk_size,
+                                           write_final_csv=not self.skip_final_products_csv)
         self.products: pd.DataFrame = slipper_synth.get_products()
         if self.atoms_ids_expansion is not None:
             slipper_synth.label_products()
@@ -99,15 +129,30 @@ class Slipper:
                                        output_dir=self.output_dir,
                                        route_uuid=self.route_uuid,
                                        id=self.library.id,
-                                       scaffold_placements=self.scaffold_placements)
+                                       scaffold_placements=self.scaffold_placements,
+                                       expand_isomers=self.expand_isomers,
+                                       use_fragmenstein_interactions=self.use_fragmenstein_interactions,
+                                       use_pyrosetta=self.use_pyrosetta)
         slipper_fitter.atom_diff_min = self.library.atom_diff_min
         slipper_fitter.atom_diff_max = self.library.atom_diff_max
         slipper_fitter.final_products = self.products  # products with enumerated stereoisomers from final library
         slipper_fitter.batch_num = self.batch_num
+        slipper_fitter.n_cores = self.n_cores if self.n_cores is not None else 8
+        slipper_fitter.placement_chunk_size = self.placement_chunk_size
+        slipper_fitter.placement_resume = self.placement_resume
+        slipper_fitter.placement_reinit_lab_every_n_chunks = self.placement_reinit_lab_every_n_chunks
+        slipper_fitter.placement_force_gc = self.placement_force_gc
+        slipper_fitter.placement_cleanup_temp_each_chunk = self.placement_cleanup_temp_each_chunk
         slipper_fitter.final_products_pkl_path = self.final_products_pkl_path
         slipper_fitter.final_products_csv_path = self.final_products_csv_path
 
         self.placements: pd.DataFrame = slipper_fitter.fit_products()
+
+        if getattr(slipper_fitter, 'placement_chunk_paths', None):
+            self.placement_chunk_paths = slipper_fitter.placement_chunk_paths
+            self.placements = None
+        else:
+            self.placement_chunk_paths = None
 
         slipper_fitter.save_placements(id=self.library.id, route_uuid=self.route_uuid)
         self.output_path: str = slipper_fitter.output_path
@@ -121,33 +166,123 @@ class Slipper:
     def write_products_to_structured_output(self) -> str:
         """
         Writes a dataframe that contains structured synthesis data for downstream analysis tools.
-
-        Returns:
-            path: str : the path to the saved dataframe
+        When placement_chunk_paths is set (chunked placement), builds output incrementally from chunk files (1-step only).
         """
-        if self.placements is None:
+        if self.placements is None and not getattr(self, 'placement_chunk_paths', None):
             self.logger.critical("Placements need to be run first before writing structured output.")
             return None
-        placements: pd.DataFrame = self.placements
 
+        if getattr(self, 'placement_chunk_paths', None) and self.placement_chunk_paths:
+            if self.library.num_steps == 1:
+                return self._write_structured_output_from_chunks()
+            message = (
+                "Chunked structured output is only supported for 1-step routes. "
+                "Refusing to concatenate chunk files in memory for multi-step route."
+            )
+            self.logger.critical(message)
+            raise NoStructuredOutput(message=message, route_uuid=self.route_uuid, inchi=self.library.id)
+
+        placements: pd.DataFrame = self.placements
         structured_output_path: str = os.path.join(self.output_dir, f'{self.library.id}_{self.route_uuid}_structured_output.pkl.gz')
-        # get all products dfs in /extra
         products_files: List[str] = glob.glob(f"{self.output_dir}/extra/*{self.route_uuid}*products*.pkl*")
         product_dfs: Dict[int, pd.DataFrame] = self._load_products_dfs(products_files)
-        # make structured output dataframe of these specific products
         structured_df = self._structure_products_for_structured_output(placements_df=placements,
                                                       product_dfs=product_dfs)
-        # # load file if it already exists
-        # if os.path.isfile(structured_output_path):
-        #     previous_structured = pd.read_pickle(structured_output_path)
-        #     structured_df = pd.concat([previous_structured, structured_df], axis=1, ignore_index=True)
-        
-        # save the dataframe
         structured_df.to_pickle(structured_output_path)
         self.logger.info(f"Saved structured output to {structured_output_path}")
         self.structured_output_path = structured_output_path
         self.check_scaffold_in_structured_output(structured_df, structured_output_path)
         return structured_output_path
+
+    def _write_structured_output_from_chunks(self) -> str:
+        """Build structured output by appending from placement chunk files (1-step, memory-safe)."""
+        structured_output_path = os.path.join(
+            self.output_dir,
+            f'{self.library.id}_{self.route_uuid}_structured_output.csv'
+        )
+        base_compound_smiles = Chem.MolToSmiles(self.library.reaction.scaffold)
+        first = True
+        for path in self.placement_chunk_paths:
+            chunk = self._load_chunk_dataframe(path)
+            if chunk.empty:
+                self.logger.warning(f"Chunk file had no readable rows and was skipped: {path}")
+                continue
+            chunk = self._collapse_interaction_columns(chunk)
+            structured_chunk = self._structure_step_for_structured_output(self.library.num_steps, chunk)
+            structured_chunk.insert(0, 'scaffold_smiles', base_compound_smiles)
+            structured_chunk.to_csv(
+                structured_output_path,
+                mode='w' if first else 'a',
+                header=first,
+                index=False,
+            )
+            first = False
+        self.logger.info(f"Saved chunked structured output to {structured_output_path}")
+        self.structured_output_path = structured_output_path
+        return structured_output_path
+
+    @staticmethod
+    def _coerce_sdf_value(value):
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        lowered = text.lower()
+        if lowered in {'none', 'null', 'nan'}:
+            return None
+        if lowered == 'true':
+            return True
+        if lowered == 'false':
+            return False
+        if text.startswith('{') or text.startswith('['):
+            try:
+                return json.loads(text)
+            except Exception:
+                return text
+        try:
+            if any(ch in text for ch in ['.', 'e', 'E']):
+                return float(text)
+            return int(text)
+        except ValueError:
+            return text
+
+    def _load_chunk_dataframe(self, chunk_path: str) -> pd.DataFrame:
+        if chunk_path.endswith('.sdf'):
+            rows = []
+            failed_records = 0
+            try:
+                supplier = Chem.SDMolSupplier(chunk_path, removeHs=False)
+            except Exception as exc:
+                self.logger.warning(f"Failed to open SDF chunk {chunk_path}: {exc}")
+                return pd.DataFrame()
+
+            try:
+                for mol in supplier:
+                    if mol is None:
+                        failed_records += 1
+                        continue
+                    try:
+                        row = {}
+                        if mol.HasProp('_Name'):
+                            row['name'] = mol.GetProp('_Name')
+                        props = mol.GetPropsAsDict(includePrivate=False, includeComputed=False)
+                        for key, value in props.items():
+                            row[str(key)] = self._coerce_sdf_value(value)
+                        rows.append(row)
+                    except Exception:
+                        failed_records += 1
+                        continue
+            except Exception as exc:
+                self.logger.warning(f"Failed while reading SDF chunk {chunk_path}: {exc}")
+
+            if failed_records > 0:
+                self.logger.warning(
+                    f"SDF chunk {chunk_path}: skipped {failed_records} unreadable/invalid records"
+                )
+            return pd.DataFrame(rows)
+
+        return pd.read_pickle(chunk_path)
 
     def check_scaffold_in_structured_output(self, structured_df: pd.DataFrame, structured_output_path: str):
         """
@@ -185,12 +320,63 @@ class Slipper:
                             inchi=self.library.id)
         return product_dfs
 
+    def _collapse_interaction_columns(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Collapse all interaction columns (tuple-named columns) into a single JSON column.
+        This simplifies CSV structure and avoids column tracking complexity.
+        
+        Args:
+            df: DataFrame with interaction columns
+            
+        Returns:
+            DataFrame with interactions collapsed into 'interactions_json' column
+        """
+        df = df.copy()
+        import json
+        
+        # Find all tuple-named columns (these are interaction columns from PLIP)
+        interaction_cols = [c for c in df.columns if isinstance(c, tuple)]
+        
+        if not interaction_cols:
+            # No tuple interaction columns. Preserve existing interactions_json when present.
+            if 'interactions_json' not in df.columns:
+                df['interactions_json'] = '{}'
+            else:
+                missing = df['interactions_json'].isna()
+                df.loc[missing, 'interactions_json'] = '{}'
+            return df
+        
+        self.logger.debug(f"Collapsing {len(interaction_cols)} interaction columns into JSON")
+        
+        # Create interactions_json column: dict mapping interaction tuple to value
+        interactions_list = []
+        row_dicts = df[interaction_cols].to_dict('records')
+        for row in row_dicts:
+            interactions_dict = {}
+            for col in interaction_cols:
+                value = row.get(col)
+                if pd.notna(value) and value != 0:
+                    # Convert tuple column name to string key for JSON
+                    col_key = str(col)  # e.g., "('hbond', 'SER', 87)"
+                    interactions_dict[col_key] = float(value) if pd.notna(value) else None
+            interactions_list.append(json.dumps(interactions_dict) if interactions_dict else '{}')
+        
+        df['interactions_json'] = interactions_list
+        
+        # Drop the individual interaction columns
+        df = df.drop(columns=interaction_cols)
+        
+        return df
+
     def _structure_products_for_structured_output(self,
                                       placements_df: pd.DataFrame,
                                       product_dfs: Dict[int, pd.DataFrame]) -> pd.DataFrame:
         """
         Structures the placements or products df for structured output.
         """
+        # Collapse interaction columns in placements_df before structuring
+        placements_df = self._collapse_interaction_columns(placements_df)
+        
         structured_dfs: Dict[int, pd.DataFrame] = {}
         for step, products_df in product_dfs.items():
             structured_df_step: pd.DataFrame = self._structure_step_for_structured_output(step, products_df)
@@ -318,6 +504,11 @@ class Slipper:
             structured_df_step[f'path_to_mol'] = path_to_mol
             structured_df_step['template'] = self.template
             structured_df_step[f'intra_geometry_pass'] = intra_geometry_pass
+            
+            # Add interactions_json if available
+            if 'interactions_json' in products_df.columns:
+                interactions_json: List[str] = products_df['interactions_json'].tolist()
+                structured_df_step['interactions_json'] = interactions_json
         return structured_df_step
 
     def which_reactant_was_previous_product(self,
@@ -362,7 +553,7 @@ class Slipper:
         This function is used to remove extra files that are generated by Fragmenstein.
         """
         self.logger.info("Cleaning up placement directory...")
-        suffixes_to_keep = ['.minimised.json', '.minimised.mol', '.csv', '.pkl', '.pkl.gz']
+        suffixes_to_keep = ['.minimised.json', '.minimised.mol', '.csv', '.pkl', '.pkl.gz', '.sdf']
         for root, dirs, files in os.walk(self.output_path):
             for file in files:
                 if self._should_delete_file(file, suffixes_to_keep):

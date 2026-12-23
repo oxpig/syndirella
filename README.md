@@ -8,6 +8,25 @@ Syndirella (Synthesis Directed Elaborations) is a tool for generating and scorin
 
 **Companion paper w/ experimental validation:** [https://pubs.rsc.org/sc/article/doi/10.1039/d6sc02031c/1355884/A-resource-efficient-structure-based-workflow-for](https://pubs.rsc.org/sc/article/doi/10.1039/d6sc02031c/1355884/A-resource-efficient-structure-based-workflow-for)
 
+## Syndirella-2
+
+Syndirella-2 uses active learning to sample reactant space to find top-scoring products. Rather than keeping elaborations within an atom-count window of the scaffold (like in the original version of Syndirella) it places a warmup set and uses Thompson sampling to learn and repeatedly sample which reactants give well-scoring products.
+
+**Manuscript:** `[manuscript URL]`
+
+**Data and analysis code:** [10.5281/zenodo.25537497](https://doi.org/10.5281/zenodo.25537497)
+
+Add two flags to the [Basic Usage](#basic-usage) command:
+
+- `--sampling {surrogate-al, ts}` - `surrogate-al` uses a surrogate model to predict reactant scores for Thompson sampling and is the manuscript's recommendation. `ts` does not use a surrogate model.
+- `--budget 0.05` - fraction of the reactive product space to score after warmup, or an absolute count
+
+```bash
+syndirella run --input /absolute/path/to/input.csv --output /absolute/path/to/output_directory --templates /absolute/path/to/templates/ --hits_path /absolute/path/to/fragments.sdf --sampling surrogate-al --budget 0.05
+```
+
+Single-step routes only, see the [Syndirella-2 documentation](https://syndirella.readthedocs.io/en/latest/syndirella_2.html).
+
 ## Documentation
 
 **[Full Documentation](https://syndirella.readthedocs.io/)** - Complete user guide, API reference, and examples
@@ -50,9 +69,9 @@ See the [HIPPO documentation](https://hippo-docs.winokan.com) for full setup and
 
 1. **Setup AiZynthFinder** (required for retrosynthesis):
 
-   ⚠️ WARNING: This step downloads large model files (~750MB total) if run the first time. These are required to run AiZynthFinder. 
+   ⚠️ WARNING: This step downloads about 780MB of model files the first time.
 
-   Files will be downloaded to: `[syndirella_package_path]/aizynth/`
+   Files will be downloaded to: `[syndirella_package_path]/aizynth/` — inside site-packages for a `pip install`, so `pip uninstall syndirella` leaves them behind. If you skip this step, the first retrosynthesis run downloads them itself.
 
    ```bash
    syndirella setup-aizynth

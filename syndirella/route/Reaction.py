@@ -38,13 +38,53 @@ class Reaction():
         self.reaction_name: str = reaction_name
         self.smarts_handler: SMARTSHandler = smarts_handler
         self.reaction_pattern: Chem.rdChemReactions = self.smarts_handler.reaction_smarts[self.reaction_name]
-        self.all_attach_ids: Dict[Chem.Mol, List[int]] | None = self.find_attachment_ids_for_all_reactants()
-        self.matched_smarts_to_reactant, self.matched_smarts_index_to_reactant = self.find_reaction_atoms_for_all_reactants()
+        
+        # Lazy-loaded attributes (computed only when accessed)
+        self._all_attach_ids: Dict[Chem.Mol, List[int]] | None = None
+        self._matched_smarts_to_reactant: Dict[str, Tuple[Chem.Mol, List[int], str]] | None = None
+        self._matched_smarts_index_to_reactant: Dict[int, Tuple[Chem.Mol, List[int], str]] | None = None
+        
         self._initialize_smirks_manager()
         self.reaction_parent: str | None = self.smirks_manager.get_parent_of_child(
             self.reaction_name) if self.smirks_manager.is_child(self.reaction_name) else None
         self.additional_rxn_options: List[Dict[str, str]] = fairy.load_additional_rxn_options()
         self.alt_reactions: List[Dict[str, str]] | None = self.alt_reaction()
+    
+    @property
+    def all_attach_ids(self) -> Dict[Chem.Mol, List[int]] | None:
+        """Lazy-loaded property for attachment IDs. Computed on first access."""
+        if self._all_attach_ids is None:
+            self._all_attach_ids = self.find_attachment_ids_for_all_reactants()
+        return self._all_attach_ids
+    
+    @all_attach_ids.setter
+    def all_attach_ids(self, value: Dict[Chem.Mol, List[int]] | None):
+        """Setter for attachment IDs (for testing purposes)."""
+        self._all_attach_ids = value
+    
+    @property
+    def matched_smarts_to_reactant(self) -> Dict[str, Tuple[Chem.Mol, List[int], str]]:
+        """Lazy-loaded property for matched SMARTS to reactant. Computed on first access."""
+        if self._matched_smarts_to_reactant is None:
+            self._matched_smarts_to_reactant, self._matched_smarts_index_to_reactant = self.find_reaction_atoms_for_all_reactants()
+        return self._matched_smarts_to_reactant
+    
+    @matched_smarts_to_reactant.setter
+    def matched_smarts_to_reactant(self, value: Dict[str, Tuple[Chem.Mol, List[int], str]]):
+        """Setter for matched SMARTS to reactant (for testing purposes)."""
+        self._matched_smarts_to_reactant = value
+    
+    @property
+    def matched_smarts_index_to_reactant(self) -> Dict[int, Tuple[Chem.Mol, List[int], str]]:
+        """Lazy-loaded property for matched SMARTS index to reactant. Computed on first access."""
+        if self._matched_smarts_index_to_reactant is None:
+            self._matched_smarts_to_reactant, self._matched_smarts_index_to_reactant = self.find_reaction_atoms_for_all_reactants()
+        return self._matched_smarts_index_to_reactant
+    
+    @matched_smarts_index_to_reactant.setter
+    def matched_smarts_index_to_reactant(self, value: Dict[int, Tuple[Chem.Mol, List[int], str]]):
+        """Setter for matched SMARTS index to reactant (for testing purposes)."""
+        self._matched_smarts_index_to_reactant = value
 
     def _initialize_smirks_manager(self, smirks_library_path: str = None):
         """Initialize the SMIRKS library manager."""
@@ -155,10 +195,12 @@ class Reaction():
                 return None
 
             # get attach ids
+            # Access all_attach_ids property - this will trigger lazy loading if not already computed
+            attach_ids_dict = self.all_attach_ids
             attach_ids: List[int] = []
-            for mol in self.all_attach_ids.keys():
+            for mol in attach_ids_dict.keys():
                 if fairy.calculate_tanimoto(mol, reactant_mol) == 1.0:  # get attach ids of the right reactant replaced
-                    attach_ids: List[int] = self.all_attach_ids[mol]
+                    attach_ids: List[int] = attach_ids_dict[mol]
             if len(attach_ids) == 0:
                 self.logger.error(f"No attachment points found for reaction {self.reaction_name}")
                 return None
@@ -414,11 +456,18 @@ class Reaction():
         """
         This function is used to find the reaction atoms of reactants. And how those atoms correspond to the SMARTS
         pattern associated with the reaction.
+        
+        Note: This method accesses self.all_attach_ids, which will trigger the lazy-loaded property
+        if it hasn't been computed yet. This ensures all_attach_ids is computed when needed.
         """
+        # Access all_attach_ids property - this will trigger lazy loading if not already computed
+        # This ensures attachment IDs are computed before they're needed for matching
+        attach_ids = self.all_attach_ids
+        
         # check reactant smarts in reactants
         matched_reactants: Dict[str, Tuple[Chem.Mol, List[int], str]] | None = (
             self.smarts_handler.assign_reactants_w_rxn_smarts(product=self.scaffold,
-                                                              reactant_attach_ids=self.all_attach_ids,
+                                                              reactant_attach_ids=attach_ids,
                                                               reaction_name=self.reaction_name))
         matched_smarts_index_to_reactant: Dict[int, Tuple[Chem.Mol, List[int], str]] = (
             self.format_matched_smarts_to_index(matched_reactants))

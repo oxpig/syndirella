@@ -1,4 +1,4 @@
-__version__ = "5.0.7-alpha"
+__version__ = "6.0.0"
 
 from typing import Dict
 

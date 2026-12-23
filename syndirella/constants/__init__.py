@@ -44,3 +44,10 @@ class RetrosynthesisTool(Enum):
 # Default values
 DEFAULT_DATABASE_SEARCH_TOOL = DatabaseSearchTool.ARTHOR
 DEFAULT_RETROSYNTHESIS_TOOL = RetrosynthesisTool.AIZYNTHFINDER
+
+# Default bounds of the atom-difference window (signed: product - scaffold).
+# Defined here so the CLI can use them as argparse defaults and the pipeline
+# can tell a deliberate setting from an untouched one. The window applies only
+# to hand-run elaboration; --sampling ignores it entirely.
+ATOM_DIFF_MIN_DEFAULT = 0
+ATOM_DIFF_MAX_DEFAULT = 10
