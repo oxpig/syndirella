@@ -10,7 +10,7 @@ Syndirella (Synthesis Directed Elaborations) is a tool for generating and scorin
 
 ## Syndirella-2
 
-Syndirella-2 samples reactant space instead of enumerating and placing all of it. It places a warmup set, learns which reactants give well-scoring poses, and spends the remaining budget on those. Over 24 elaboration series it recovered 59.5% of each series' top-500 products at a 5% budget, against 3.2% for the Syndirella-1 size threshold, in 19.5 hours rather than 8.9 days.
+Syndirella-2 uses active learning to sample reactant space to find top-scoring products. Rather than keeping elaborations within an atom-count window of the scaffold (like in the original version of Syndirella) it places a warmup set and uses Thompson sampling to learn and repeatedly sample which reactants give well-scoring poses.
 
 **Manuscript:** `[manuscript URL]`
 
