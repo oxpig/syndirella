@@ -22,7 +22,7 @@ Add two flags to the [Basic Usage](#basic-usage) command:
 - `--budget 0.05` - fraction of the reactive product space to score after warmup, or an absolute count
 
 ```bash
-pip install syndirella --upgrade # make sure to install the v6.0.0 version
+pip install --upgrade "syndirella>=6.0.0" # installing syndirella-2 version
 syndirella run --input /absolute/path/to/input.csv --output /absolute/path/to/output_directory --templates /absolute/path/to/templates/ --hits_path /absolute/path/to/fragments.sdf --sampling surrogate-al --budget 0.05
 ```
 
