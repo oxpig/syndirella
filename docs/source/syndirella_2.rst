@@ -4,7 +4,7 @@ Syndirella-2 🪄
 
 Syndirella-2 uses active learning to sample reactant space to find top-scoring products. Rather than keeping
 elaborations within an atom-count window of the scaffold (like in the original version of Syndirella) it places a warmup
-set and uses Thompson sampling to learn and repeatedly sample which reactants give well-scoring poses.
+set and uses Thompson sampling to learn and repeatedly sample which reactants give well-scoring products.
 
 Manuscript: ``[manuscript URL]``. Data and analysis code: `10.5281/zenodo.25537497 <https://doi.org/10.5281/zenodo.25537497>`_. This page
 describes ``syndirella==6.0.0`` (tag ``v6.0.0``).
