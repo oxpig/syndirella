@@ -295,7 +295,7 @@ def validate_config(config: Dict[str, Any]) -> Dict[str, Any]:
     config["featurization"] = featurization
 
     # RWS-acquisition cooling-schedule params (only meaningful when acq_fn == "rws",
-    # but normalised here so the pipeline can read them unconditionally).
+    # but normalized here so the pipeline can read them unconditionally).
     if acq_fn == "rws":
         if surrogate_model != "ffnn_mve":
             raise ValueError(

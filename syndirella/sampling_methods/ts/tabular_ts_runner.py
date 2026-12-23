@@ -5,7 +5,7 @@ Tabular Thompson Sampling runner.
 Provides run_tabular_ts_standalone(), which mirrors the structure of
 the standalone runners in this package:
   - Multi-series isolation (each series runs as an independent sub-invocation)
-  - Per-series CSV normalisation (r1, r2, phase, step) compatible with
+  - Per-series CSV normalization (r1, r2, phase, step) compatible with
     make_presentation_figures_13may.py
   - run_summary.json written on completion
 
@@ -212,7 +212,7 @@ def _load_reagent_lists_from_series_cfg(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# CSV normalisation (shared convention across the standalone runners)
+# CSV normalization (shared convention across the standalone runners)
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _normalize_ts_csv(df: pd.DataFrame, series_id: str) -> pd.DataFrame:
@@ -400,7 +400,7 @@ def _run_single_series(
                 df.to_csv(results_path, index=False)
                 logger.info("Normalised results CSV: %s (%d rows)", results_path, len(df))
             except Exception as e:
-                logger.warning("Could not normalise results CSV: %s", e)
+                logger.warning("Could not normalize results CSV: %s", e)
 
         series_end_dt = datetime.now().isoformat()
         series_wall = round(time.monotonic() - series_start_clock, 2)

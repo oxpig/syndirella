@@ -26,22 +26,24 @@ This is the same command as the basic usage in the :doc:`User Guide <user_guide_
         manuscript's recommendation. ``ts`` does not use a surrogate model.
 
     ``--budget``:
-        How many products to score **after warmup**. A value of 1 or less is read as a fraction of the enumerated
-        space (``0.05`` = 5%); anything larger is an absolute count (``5000`` = 5000 products).
+        How many products to score **after warmup**. A value of 1 or less is read as a fraction of the reactive
+        product space, after unreactive reagents are dropped (``0.05`` = 5%); anything larger is an absolute count
+        (``5000`` = 5000 products).
 
     ``--warmup_rounds``:
         Rounds of warmup before sampling begins (default 3). Each round costs about ``max(n_r1, n_r2)`` placements.
 
 **Output:**
-    With ``--sampling surrogate-al``, written to ``[output_dir]/surrogate_al/``:
+    Written under the scaffold's own directory, ``[output_dir]/[scaffold_inchikey]/``, so several scaffolds in one run
+    do not collide. With ``--sampling surrogate-al``, in ``surrogate_al/`` there:
 
     - ``surrogate_al_results.csv``: one row per scored product, with its score and the ``phase`` it came from
       (``warmup`` or acquisition).
     - ``surrogate_al_config.json``: the config the run generated for itself, which doubles as a record of it.
     - ``reactant_lists.json``: the queried reactants, needed if you later want to run from a config file.
 
-    With ``--sampling ts``, ``ts_results.csv`` is written to ``[output_dir]/`` directly, with an ``is_warmup`` column
-    in place of ``phase``.
+    With ``--sampling ts``, ``ts_results.csv`` is written to that scaffold directory directly, with an ``is_warmup``
+    column in place of ``phase``.
 
 .. attention::
 

@@ -128,11 +128,12 @@ def config_parser(syndirella_base_path: str):
                         help="Sample reactant space instead of using the size threshold. "
                              "'surrogate-al' is the method recommended by the Syndirella-2 paper; "
                              "'ts' is placement-backed Thompson sampling. Omit --sampling for the "
-                             "original Syndirella-1 size-threshold behaviour. "
+                             "original Syndirella-1 size-threshold behavior. "
                              "Applies to single-step routes only.")
     pipeline_parser.add_argument('--budget', type=float, default=None,
                         help="How many products to score AFTER warmup: either a fraction of the "
-                             "enumerated space (e.g. 0.05 for 5%%) or an absolute number of "
+                             "reactive product space, after unreactive reagents are dropped "
+                             "(e.g. 0.05 for 5%%), or an absolute number of "
                              "products (e.g. 5000). Values of 1 or less are read as a fraction, "
                              "so --budget 1 means the whole space. Warmup placements are charged "
                              "ON TOP of this figure, not taken out of it; every run logs the "

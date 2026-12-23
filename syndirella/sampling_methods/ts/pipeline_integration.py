@@ -95,7 +95,7 @@ def _default_pose_evaluator(cfg: Dict[str, Any], *, template_path: str,
             "=" * 72
             + "\nScoring poses by SuCOS alone (SucosEvaluator).\n\n"
             "GNINA was not found, so the CNN_VS term of the manuscript's score "
-            "cannot be computed. The objective being optimised here is "
+            "cannot be computed. The objective being optimized here is "
             "fragments_sucos_joint, the fragment-overlap half of the paper's "
             "sucos_x_cnnvs -- a different objective, so scores are NOT "
             "comparable to the published numbers.\n\n"
@@ -271,7 +271,7 @@ def _run_surrogate_al_for_single_step(
     # Defaults are the paper's independent-surrogate configuration, because
     # `--sampling surrogate-al` claims to be the method the paper recommends.
     # n_batches matters most: without it the loop acquires one product at a
-    # time, which is the sequential behaviour the batching exists to avoid --
+    # time, which is the sequential behavior the batching exists to avoid --
     # the difference between the paper's 19.5 hours and 8.9 days.
     n_batches = int(cfg.get("n_batches", 10))
 

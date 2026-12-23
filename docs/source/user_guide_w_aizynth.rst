@@ -163,8 +163,8 @@ The remaining commands reproduce the Syndirella-2 manuscript and are documented 
     --sampling {ts,surrogate-al}
                             Sample reactant space instead of using the size threshold.
                             Single-step routes only.
-    --budget BUDGET       Products to score after warmup: a fraction of the enumerated space
-                            (0.05) or an absolute count (5000). Only with --sampling.
+    --budget BUDGET       Products to score after warmup: a fraction of the reactive product
+                            space (0.05) or an absolute count (5000). Only with --sampling.
     --warmup_rounds WARMUP_ROUNDS
                             Rounds of warmup before sampling begins (default 3).
     --n_cores N_CORES     Cores to use for placement.

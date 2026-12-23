@@ -43,12 +43,12 @@ class TestCountScoredProducts(unittest.TestCase):
         df = pd.DataFrame({'score': [1.0, np.nan, np.inf, 2.0]})
         self.assertEqual(_count_scored_products(df), 2)
 
-    def test_the_surrogate_column_name_is_recognised_too(self):
+    def test_the_surrogate_column_name_is_recognized_too(self):
         """TS writes 'score'; the surrogate loop writes 'observed_score'."""
         df = pd.DataFrame({'observed_score': [0.5, np.nan, 0.7]})
         self.assertEqual(_count_scored_products(df), 2)
 
-    def test_an_unrecognised_schema_is_given_the_benefit_of_the_doubt(self):
+    def test_an_unrecognized_schema_is_given_the_benefit_of_the_doubt(self):
         """A renamed column must not stop a working pipeline.
 
         The guard cannot tell a renamed score column from a failed run, and

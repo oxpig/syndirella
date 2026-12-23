@@ -11,7 +11,7 @@ it discarded by the window, delivering 26 of a budget of 200.
 
 So: --sampling ignores the window entirely, and hand-run elaboration keeps it.
 Both halves are tested here -- the second matters as much as the first, since
-the original behaviour has to be preserved for anyone running Syndirella-1 style.
+the original behavior has to be preserved for anyone running Syndirella-1 style.
 """
 import logging
 import unittest
@@ -63,7 +63,7 @@ class SynthesizerWindow(unittest.TestCase):
         self.assertIn(25, list(out["num_atom_diff"]))
 
     def test_hand_run_elaboration_still_applies_the_window(self):
-        """Syndirella-1 behaviour must be untouched."""
+        """Syndirella-1 behavior must be untouched."""
         out = self._make(skip_filtering=False).filter_products(_products(self.DIFFS))
         self.assertEqual(sorted(out["num_atom_diff"]), [0, 4],
                          "normal mode must still cut outside 0..10")

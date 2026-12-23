@@ -135,12 +135,12 @@ class TestSucosScoresRealMolecules(unittest.TestCase):
 @unittest.skipUnless(_hits_available(), f"example hits SDF not present at {HITS_PATH}")
 class TestTheNormalisationIsMoessers(unittest.TestCase):
     """
-    The scores must be Moesser's *normalised* SuCOS, not the original.
+    The scores must be Moesser's *normalized* SuCOS, not the original.
 
     The difference is the feature-map scoring mode. The original
     (susanhleung/SuCOS, calc_SuCOS.py) used FeatMapScoreMode.All, which is not
-    normalised, can return a feature score above 1, and was clipped to [0, 1] to
-    cover for it. The normalised version (MarcMoesser/SuCOS,
+    normalized, can return a feature score above 1, and was clipped to [0, 1] to
+    cover for it. The normalized version (MarcMoesser/SuCOS,
     calc_SuCOS_normalized.py) uses FeatMapScoreMode.Best, for which the
     min(n_ref, n_probe) denominator genuinely bounds the score, and drops the
     clips.
@@ -162,7 +162,7 @@ class TestTheNormalisationIsMoessers(unittest.TestCase):
         self.assertIs(
             signature.parameters["score_mode"].default,
             FeatMaps.FeatMapScoreMode.Best,
-            "the normalised SuCOS uses Best; All is the un-normalised original",
+            "the normalized SuCOS uses Best; All is the un-normalized original",
         )
         signature = inspect.signature(sucos.get_sucos_score)
         self.assertIs(
@@ -226,8 +226,8 @@ class TestTheNormalisationIsMoessers(unittest.TestCase):
         score, fm, shape = sucos.get_sucos_score(self.reference, self.hits[0])
         self.assertAlmostEqual(score, 0.5 * fm + 0.5 * shape, places=9)
 
-    def test_normalised_scores_never_exceed_one(self):
-        """The whole point of the normalisation."""
+    def test_normalized_scores_never_exceed_one(self):
+        """The whole point of the normalization."""
         for probe in self.hits:
             for ref in (self.reference, *self.hits):
                 score, fm, shape = sucos.get_sucos_score(ref, probe)

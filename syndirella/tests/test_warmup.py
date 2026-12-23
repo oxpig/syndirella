@@ -39,7 +39,7 @@ def _old_inline_rule(r1_list, r2_list):
 class TestMatrixWarmupRound(unittest.TestCase):
 
     def test_extraction_changed_no_pair(self):
-        """The whole point: surrogate AL behaviour is untouched by the move."""
+        """The whole point: surrogate AL behavior is untouched by the move."""
         r1 = [f'a{i}' for i in range(35)]
         r2 = [f'b{i}' for i in range(2278)]
         random.seed(1234)

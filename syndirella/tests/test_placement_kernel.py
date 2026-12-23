@@ -5,7 +5,7 @@ Tests for the shared placement kernel's helpers.
 These three helpers -- pose-path resolution, the pose evaluation call, and the
 result-record builder -- are the logic Thompson sampling and surrogate active
 learning used to hold a copy of each. Both now depend on this one copy, so it is
-worth pinning its behaviour.
+worth pinning its behavior.
 """
 import os
 import tempfile
@@ -350,7 +350,7 @@ class TestPosePathDerivation(unittest.TestCase):
             self.assertEqual(placement.pose_path_for("X-1", tmp), expected)
 
     def test_without_a_directory_nothing_resolves(self):
-        """The old behaviour, which is why nothing was scored."""
+        """The old behavior, which is why nothing was scored."""
         self.assertIsNone(placement.resolve_pose_path(pd.Series({"name": "PROD-1"})))
 
     def test_an_explicit_path_still_wins(self):

@@ -42,3 +42,6 @@ docs/build
 /syndirella/tests/outputs/
 
 /manuscript
+# Build artifacts
+build/
+dist/

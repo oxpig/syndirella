@@ -1,7 +1,7 @@
 """
 Tests for pipeline dispatch of the sampling methods (Phase 2c).
 
-Two things matter here. A surrogate config must be recognised as surrogate AL --
+Two things matter here. A surrogate config must be recognized as surrogate AL --
 before this was wired it was misread as RWS, and after RWS was deleted it would
 otherwise have fallen through to tabular TS, silently running the wrong method.
 And reagent lists must be derivable from the Library, which ts_main never did:
@@ -492,7 +492,7 @@ class TestWarmupIsChargedOnTopOfTheBudget(unittest.TestCase):
 
     These assertions read the config the dispatch actually writes. The previous
     version of this test re-implemented the sizing rule locally and so kept
-    passing when the product behaviour was inverted.
+    passing when the product behavior was inverted.
     """
 
     def _written_config(self, r1_count, r2_count, cfg_extra=None):
