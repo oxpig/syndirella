@@ -57,8 +57,9 @@ This is the same command as the basic usage in the :doc:`User Guide <user_guide_
     * This functionality is only provided for single step routes. ``--atom_diff_min`` and ``--atom_diff_max`` are
       **ignored** when ``--sampling`` is used, because a sampler explores the whole reactant space.
 
-Example inputs are in ``examples/run_syndirella_example/`` and work unchanged with the two flags above -- see
-:doc:`Running an example <running_an_example>`. Config presets for everything else are in ``examples/sampling/``.
+Example inputs are in `examples/run_syndirella_example/ <https://github.com/oxpig/syndirella/tree/main/examples/run_syndirella_example>`_ and work unchanged
+with the two flags above -- see :doc:`Running an example <running_an_example>`. Config presets for everything else
+are in `examples/sampling/ <https://github.com/oxpig/syndirella/tree/main/examples/sampling>`_.
 
 Methods in the comparison
 =========================
@@ -66,16 +67,17 @@ Methods in the comparison
 ``run-surrogate-al``, ``independent`` mode
     The recommended method, and what ``--sampling surrogate-al`` runs. A feed-forward network with mean-variance
     estimation predicts a score per reactant pair; Thompson sampling over its posterior picks the next batch.
-    Preset example: ``examples/sampling/surrogate_al.json``.
+    Preset example: `surrogate_al.json <https://github.com/oxpig/syndirella/blob/main/examples/sampling/surrogate_al.json>`_.
 
 ``run-surrogate-al``, ``across_series`` or ``multitask`` mode
     The sharing methods — two series trained jointly, pooling reactants by side. Not reachable from the CLI, because it
-    needs two series in one run, which the per-scaffold pipeline cannot express. Preset example: ``examples/sampling/paired_surrogate_al.json``.
+    needs two series in one run, which the per-scaffold pipeline cannot express. Preset example: `paired_surrogate_al.json
+    <https://github.com/oxpig/syndirella/blob/main/examples/sampling/paired_surrogate_al.json>`_.
 
 ``run-tabular-ts``
     Thompson sampling with Normal-Normal conjugate updates, after `Klarich et al. <https://doi.org/10.1021/acs.jcim.3c01790>`_. Replays a precomputed scored table and
     performs no placement, so it cannot run on a new target.
-    Preset example: ``examples/sampling/tabular_ts.json``.
+    Preset example: `tabular_ts.json <https://github.com/oxpig/syndirella/blob/main/examples/sampling/tabular_ts.json>`_.
 
 ``run-size-baseline``
     Syndirella-1 behavior. Sort reactants by heavy-atom count and take the top-left corner of the product matrix.
