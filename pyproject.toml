@@ -43,7 +43,9 @@ dependencies = [
     "openpyxl",
     "xlrd",
     "tqdm",
-    # Required by the surrogate active-learning sampler (ffnn_mve).
+    # Required by the surrogate active-learning sampler (ffnn_mve). Core rather than an
+    # extra because the import is lazy and would otherwise fail only after a full warmup
+    # round of placements had already been spent.
     "torch",
     # Required by Fragmenstein to operate; Syndirella does not use PyRosetta for scoring compounds.
     # After pip install, run once: python -c 'import pyrosetta_installer; pyrosetta_installer.install_pyrosetta()'
