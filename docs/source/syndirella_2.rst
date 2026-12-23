@@ -1,6 +1,6 @@
-=============
-Syndirella-2
-=============
+================
+Syndirella-2 🪄
+================
 
 Syndirella-2 uses active learning to sample reactant space to find top-scoring products. Rather than keeping
 elaborations within an atom-count window of the scaffold (like in the original version of Syndirella) it places a warmup
