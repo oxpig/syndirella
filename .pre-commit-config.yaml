@@ -1,0 +1,21 @@
+# pre-commit.ci runs on every push and pull request to this repository.
+#
+# Only non-modifying checks are enabled. The whitespace and end-of-file fixers
+# would rewrite 86 existing files, and pre-commit.ci pushes its fixes straight
+# to the branch, so they are left off rather than reformatting the tree during
+# a release. Add them in a commit of their own if they are wanted later.
+
+ci:
+  # Never push commits to a branch on our behalf.
+  autofix_prs: false
+  autoupdate_schedule: quarterly
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: debug-statements
