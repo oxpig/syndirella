@@ -14,8 +14,7 @@ Running it
 
 .. code-block:: bash
 
-    syndirella run --input input.csv --output out/ --templates templates/ \
-      --hits_path fragments.sdf --sampling surrogate-al --budget 0.05
+    syndirella run --input input.csv --output out/ --templates templates/ --hits_path fragments.sdf --sampling surrogate-al --budget 0.05
 
 This is the same command as the basic usage in the :doc:`User Guide <user_guide_w_aizynth>` plus two flags.
 
@@ -61,7 +60,7 @@ Example inputs are in `examples/run_syndirella_example/ <https://github.com/oxpi
 with the two flags above -- see :doc:`Running an example <running_an_example>`. Config presets for everything else
 are in `examples/sampling/ <https://github.com/oxpig/syndirella/tree/main/examples/sampling>`_.
 
-Methods in the comparison
+Methods in the manuscript
 =========================
 
 ``run-surrogate-al``, ``independent`` mode
