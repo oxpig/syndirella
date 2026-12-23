@@ -1,11 +1,12 @@
 """Turning a --budget into a post-warmup evaluation count.
 
-`--budget` accepts either a fraction of the enumerated product space
-(0 < budget <= 1) or an absolute number of products (budget > 1). Both mean the
-same thing: how many products to score *after* warmup. Warmup is charged on top
-of it, never taken out of it, which follows the reference TS implementation --
-upstream keeps `num_warmup_trials` and `num_ts_iterations` as independent knobs
-and never deducts one from the other.
+`--budget` accepts either a fraction of the reactive product space, after
+unreactive reagents are dropped (0 < budget <= 1), or an absolute number of
+products (budget > 1). Both mean the same thing, namely how many products to
+score *after* warmup. Warmup is charged on top of it, never taken out of it,
+which follows the reference TS implementation -- upstream keeps
+`num_warmup_trials` and `num_ts_iterations` as independent knobs and never
+deducts one from the other.
 
 A value of exactly 1 is the whole space, not one product. That edge is the price
 of letting one flag carry both meanings; it is documented in --help and stated
@@ -26,7 +27,8 @@ def resolve_budget(budget: Optional[float], n_total: int) -> int:
     Args:
         budget: a fraction in (0, 1], an absolute count > 1, or None for the
             default fraction.
-        n_total: size of the enumerated product space.
+        n_total: size of the reactive product space, after unreactive
+            reagents are dropped.
 
     Returns:
         A post-warmup evaluation count, at least 1 and never more than n_total.

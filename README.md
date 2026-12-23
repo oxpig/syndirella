@@ -18,11 +18,14 @@ Syndirella-2 uses active learning to sample reactant space to find top-scoring p
 
 Add two flags to the [Basic Usage](#basic-usage) command:
 
+- `--sampling {surrogate-al, ts}` - `surrogate-al` uses a surrogate model to predict reactant scores for Thompson sampling and is the manuscript's recommendation. `ts` does not use a surrogate model.
+- `--budget 0.05` - how many products to score after warmup, either a fraction of the reactive product space (`0.05` = 5%, the default) or an absolute count (`5000`). Warmup placements are charged on top of this, not taken out of it.
+
 ```bash
 syndirella run --input /absolute/path/to/input.csv --output /absolute/path/to/output_directory --templates /absolute/path/to/templates/ --hits_path /absolute/path/to/fragments.sdf --sampling surrogate-al --budget 0.05
 ```
 
-Reactants are queried freshly, so no precomputed data is needed. Single-step routes only. See the [Syndirella-2 documentation](https://syndirella.readthedocs.io/en/latest/syndirella_2.html) for the other methods in the comparison and for config-file control.
+Single-step routes only. See the [Syndirella-2 documentation](https://syndirella.readthedocs.io/en/latest/syndirella_2.html) for the other methods in the comparison and for config-file control.
 
 ## Documentation
 
